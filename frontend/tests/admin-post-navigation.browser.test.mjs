@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 
 let server, browser, page, posts, requests, errors, holdSave, pendingSave, saveFailure;
 let createRequest, createdPostRead;
+let nextListRequest;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
 const postEndpoint = '/api/v1/admin/blog/posts';
 const newPostId = 102;
@@ -39,6 +40,7 @@ beforeEach(async () => {
 	}));
 	requests = []; errors = []; holdSave = false; pendingSave = null; saveFailure = null;
 	createRequest = null; createdPostRead = null;
+	nextListRequest = null;
 	page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 	page.setDefaultTimeout(6000);
 	page.on('pageerror', error => errors.push(error.message));
@@ -65,14 +67,20 @@ beforeEach(async () => {
 				return;
 			}
 			const q = url.searchParams;
-			const matching = posts.filter(post => (!q.get('keyword') || post.title.includes(q.get('keyword')))
-				&& (!q.get('categoryId') || String(post.categoryId) === q.get('categoryId'))
-				&& (!q.get('status') || post.status === q.get('status')));
+			if (method === 'GET' && nextListRequest) {
+				nextListRequest.resolve(route);
+				nextListRequest = null;
+				return;
+			}
+			const filtered = posts.filter(post => (!q.get('keyword') || post.title.includes(q.get('keyword')))
+				&& (!q.get('categoryId') || String(post.categoryId) === q.get('categoryId')));
+			const matching = filtered.filter(post => !q.get('status') || post.status === q.get('status'));
 			const size = Number(q.get('size') || 20);
 			const index = Number(q.get('page') || 0);
 			return ok(route, { items: matching.slice(index * size, (index + 1) * size),
 				totalElements: matching.length, totalPages: Math.ceil(matching.length / size),
-				statusCounts: { all: posts.length, draft: posts.length }, page: index, size });
+				statusCounts: { all: filtered.length, draft: filtered.filter(post => post.status === 'DRAFT').length,
+					published: filtered.filter(post => post.status === 'PUBLISHED').length }, page: index, size });
 		}
 		if (path === `${postEndpoint}/${newPostId}`) {
 			if (createdPostRead) {
@@ -123,6 +131,19 @@ async function openEditorFromList() {
 async function waitForList() {
 	await page.waitForURL(url => url.pathname === '/admin/posts');
 	await page.waitForFunction(() => !document.querySelector('.admin-grid__loading'));
+}
+
+async function holdListRequestDuring(navigate) {
+	const pending = Promise.withResolvers();
+	nextListRequest = pending;
+	const timer = setTimeout(() => pending.reject(new Error('Timed out waiting for the admin post list GET')), 6000);
+	try {
+		const [route] = await Promise.all([pending.promise, navigate()]);
+		return route;
+	} finally {
+		clearTimeout(timer);
+		if (nextListRequest === pending) nextListRequest = null;
+	}
 }
 
 async function openNewPost() {
@@ -418,6 +439,69 @@ test('new searches and page size changes reset the page; back and forward restor
 	await page.getByRole('row').filter({ hasText: '이동 검증 글 101' }).waitFor();
 	assert.equal(await page.getByPlaceholder('제목 검색').inputValue(), '이동 검증 글 101');
 	assert.equal(query().page, undefined);
+});
+
+test('back to a failed search cannot use the previous search totals or page buttons', async () => {
+	const a = { keyword: '목록 A', categoryId: '1', status: 'DRAFT' };
+	const b = { keyword: '목록 B', categoryId: '2', status: 'PUBLISHED' };
+	posts = posts.slice(0, 23).map((post, index) => index === 0
+		? { ...post, title: '목록 A 단독' }
+		: { ...post, title: `목록 B ${index}`, categoryId: 2, categoryName: '일상', status: 'PUBLISHED' });
+	const keyword = page.getByPlaceholder('제목 검색');
+	const statuses = page.getByRole('group', { name: '상태' });
+	const total = page.locator('.admin-toolbar__total');
+	const pages = page.getByRole('navigation', { name: '페이지 이동' });
+	const next = pages.getByRole('button', { name: '다음 페이지' });
+	await page.goto(listUrl(a));
+	await page.getByRole('link', { name: '목록 A 단독 편집' }).waitFor();
+	await keyword.fill(b.keyword);
+	await category().getByRole('combobox').click();
+	await page.getByRole('option', { name: '일상', exact: true }).click();
+	await statuses.getByRole('button', { name: /^발행/ }).click();
+	await page.getByRole('button', { name: '조회', exact: true }).click();
+	await page.getByRole('link', { name: '목록 B 1 편집', exact: true }).waitFor();
+	assert.equal((await total.innerText()).trim(), '전체 22건');
+	assert.equal(await next.isEnabled(), true);
+
+	const request = await holdListRequestDuring(() => page.goBack());
+	await page.locator('.admin-grid__skeleton').waitFor();
+	assert.deepEqual(query(), a);
+	assert.equal(await keyword.inputValue(), a.keyword);
+	assert.equal((await category().getByRole('combobox').innerText()).trim(), '개발');
+	assert.equal(await statuses.getByRole('button', { name: /^임시저장/ }).getAttribute('aria-pressed'), 'true');
+	assert.equal(await total.count(), 0);
+	assert.equal(await pages.count(), 0);
+	assert.equal(await statuses.getByRole('button', { name: '발행 22', exact: true }).count(), 0);
+
+	await request.fulfill({ status: 503, json: { success: false, code: 'UNAVAILABLE', message: '목록 조회 실패' } });
+	await page.getByText('글 목록을 불러오지 못했습니다.', { exact: true }).waitFor();
+	assert.equal(await page.locator('.admin-post__edit-link').count(), 0);
+	assert.equal(await total.count(), 0);
+	assert.equal(await next.count(), 0);
+	await page.getByRole('button', { name: '다시 시도', exact: true }).click();
+	await page.getByRole('link', { name: '목록 A 단독 편집' }).waitFor();
+	assert.deepEqual(query(), a);
+	assert.equal((await total.innerText()).trim(), '전체 1건');
+	assert.equal(await pages.count(), 0);
+	assert.equal(await statuses.getByRole('button', { name: '임시저장 1', exact: true }).count(), 1);
+	assert.deepEqual(listRequests().map(r => r.query), [a, b, a, a].map(filter =>
+		({ ...filter, page: '0', size: '20', trash: 'false' })));
+});
+
+test('a failed page change in the same search retains its known counts and pages', async () => {
+	await page.goto(listUrl({ keyword: '이동' }));
+	await page.getByRole('link', { name: '이동 검증 글 1 편집', exact: true }).waitFor();
+	const pages = page.getByRole('navigation', { name: '페이지 이동' });
+	const request = await holdListRequestDuring(() => pages.getByRole('button', { name: '다음 페이지' }).click());
+	assert.equal((await page.locator('.admin-toolbar__total').innerText()).trim(), '전체 101건');
+	assert.equal((await pages.locator('[aria-current="page"]').innerText()).trim(), '2');
+	await request.fulfill({ status: 503, json: { success: false, code: 'UNAVAILABLE', message: '목록 조회 실패' } });
+	await page.getByText('글 목록을 불러오지 못했습니다.', { exact: true }).waitFor();
+	assert.equal(await pages.getByRole('button', { name: '이전 페이지' }).isEnabled(), true);
+	await page.getByRole('button', { name: '다시 시도', exact: true }).click();
+	await page.getByRole('link', { name: '이동 검증 글 21 편집', exact: true }).waitFor();
+	assert.deepEqual(query(), { keyword: '이동', page: '2' });
+	assert.deepEqual(listRequests().map(r => r.query.page), ['0', '1', '1']);
 });
 
 test('publishing still saves then changes status while keeping the editor open', async () => {

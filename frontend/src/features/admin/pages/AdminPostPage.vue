@@ -50,14 +50,14 @@ const condition = reactive({ ...EMPTY_CONDITION });
 const applied = ref({ ...EMPTY_CONDITION });
 
 const posts = ref([]);
-const statusCounts = ref({ all: 0, published: 0, scheduled: 0, private: 0, draft: 0, trash: 0 });
+const statusCounts = ref({});
 const isTrash = computed(() => applied.value.status === 'TRASH');
 const columns = computed(() => isTrash.value
 	? COLUMNS.map((column) => column.key === 'views'
 		? { key: 'restoreUntil', label: '복구 기한', width: '185px' }
 		: column)
 	: COLUMNS);
-const totalElements = ref(0);
+const totalElements = ref(null);
 const totalPages = ref(0);
 
 const page = ref(1);
@@ -85,19 +85,18 @@ const categoryOptions = computed(() => [
 	})),
 ]);
 
-// 상태 필터에 건수를 붙인다. 건수는 status 와 무관하게 전체 기준이라
-// 발행만 보고 있어도 임시저장이 몇 개인지 보인다
+// 상태별 건수는 제목·카테고리에 따라 달라지고, 선택한 상태에는 영향을 받지 않는다.
 const statusOptions = computed(() => [
-	{ value: '', label: `전체 ${formatCount(statusCounts.value.all)}` },
-	{ value: 'PUBLISHED', label: `발행 ${formatCount(statusCounts.value.published)}` },
-	{ value: 'SCHEDULED', label: `예약 ${formatCount(statusCounts.value.scheduled)}` },
-	{ value: 'PRIVATE', label: `비공개 ${formatCount(statusCounts.value.private)}` },
-	{ value: 'DRAFT', label: `임시저장 ${formatCount(statusCounts.value.draft)}` },
-	{ value: 'TRASH', label: `휴지통 ${formatCount(statusCounts.value.trash)}` },
+	{ value: '', label: statusLabel('전체', statusCounts.value.all) },
+	{ value: 'PUBLISHED', label: statusLabel('발행', statusCounts.value.published) },
+	{ value: 'SCHEDULED', label: statusLabel('예약', statusCounts.value.scheduled) },
+	{ value: 'PRIVATE', label: statusLabel('비공개', statusCounts.value.private) },
+	{ value: 'DRAFT', label: statusLabel('임시저장', statusCounts.value.draft) },
+	{ value: 'TRASH', label: statusLabel('휴지통', statusCounts.value.trash) },
 ]);
 
-function formatCount(count) {
-	return (count ?? 0).toLocaleString('ko-KR');
+function statusLabel(label, count) {
+	return count === undefined ? label : `${label} ${count.toLocaleString('ko-KR')}`;
 }
 
 const isEmptyBeforeFirstPost = computed(() => statusCounts.value.all === 0
@@ -143,6 +142,18 @@ function loadPosts(searchCondition) {
 
 function restoreList() {
 	const { page: restoredPage, pageSize: restoredSize, ...restoredCondition } = readAdminPostListQuery(route.query);
+	const searchChanged = restoredCondition.keyword !== applied.value.keyword
+		|| restoredCondition.categoryId !== applied.value.categoryId;
+	const filtersChanged = searchChanged || restoredCondition.status !== applied.value.status;
+	if (searchChanged) {
+		statusCounts.value = {};
+	}
+	if (filtersChanged) {
+		totalElements.value = null;
+	}
+	if (filtersChanged || restoredSize !== pageSize.value) {
+		totalPages.value = 0;
+	}
 	page.value = restoredPage;
 	pageSize.value = restoredSize;
 	Object.assign(condition, restoredCondition);
