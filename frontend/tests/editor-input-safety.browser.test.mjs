@@ -214,14 +214,16 @@ test('/ 메뉴는 아래 공간이 모자라면 위로 열리고, 열린 채 스
 	for (let i = 1; i < total; i += 1) {
 		await press('ArrowDown');
 	}
-	const visible = await page.evaluate(() => {
+	await page.waitForFunction(() => {
 		const list = document.querySelector('.block-editor__menu');
-		const active = list.querySelector('.admin-slash__item--active');
+		const active = list?.querySelector('.admin-slash__item--active[aria-selected="true"]:last-child');
+		if (!active) {
+			return false;
+		}
 		const outer = list.getBoundingClientRect();
 		const inner = active.getBoundingClientRect();
-		return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1 && active.getAttribute('aria-selected') === 'true';
+		return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
 	});
-	assert.equal(visible, true);
 
 	await press('Escape');
 	await type('계속');

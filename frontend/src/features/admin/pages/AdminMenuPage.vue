@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue';
 
 import {
 	createAdminMenu,
@@ -62,6 +62,9 @@ const formMode = ref('edit');
 const saving = ref(false);
 const formError = ref('');
 const deleteConfirmOpen = ref(false);
+const formVersion = ref(0);
+const savingFormVersion = ref(null);
+const savingThisForm = computed(() => savingFormVersion.value === formVersion.value);
 
 // 그룹이면 소속·경로 칸이 없다. 등록할 때는 고른 유형을, 수정할 때는 원래 유형을 따른다
 const isGroupForm = computed(() => form.menuType === 'GROUP');
@@ -153,6 +156,7 @@ function reset() {
 }
 
 function openCreateForm() {
+	formVersion.value += 1;
 	formMode.value = 'create';
 	selectedMenu.value = null;
 	formError.value = '';
@@ -167,6 +171,7 @@ function openCreateForm() {
 }
 
 function openMenu(menu) {
+	formVersion.value += 1;
 	formMode.value = 'edit';
 	selectedMenu.value = menu;
 	formError.value = '';
@@ -191,7 +196,11 @@ async function saveMenu() {
 		return;
 	}
 
+	const version = formVersion.value;
+	const creating = formMode.value === 'create';
+	const ownsForm = () => modalOpen.value && formVersion.value === version;
 	saving.value = true;
+	savingFormVersion.value = version;
 	formError.value = '';
 
 	// 그룹은 소속과 경로를 가질 수 없다 (서버에서도 무시하지만 보내지도 않는다)
@@ -207,22 +216,29 @@ async function saveMenu() {
 	};
 
 	try {
-		if (formMode.value === 'create') {
+		if (creating) {
 			// 등록에는 비교할 이전 값이 없다
 			await createAdminMenu({ ...request, updatedAt: null, menuType: form.menuType });
 		} else {
 			await updateAdminMenu(selectedMenu.value.id, request);
 		}
 
-		const done = formMode.value === 'create' ? '메뉴를 등록했습니다.' : '메뉴를 수정했습니다.';
-
-		modalOpen.value = false;
+		// 목록과 사이드바는 실제 저장 결과를 읽고, 팝업 처리는 저장한 팝업에만 적용한다.
+		const closedOwnForm = ownsForm();
+		if (closedOwnForm) {
+			modalOpen.value = false;
+		}
 		await afterChange();
 
-		notifySuccess(done);
+		if (closedOwnForm && formVersion.value === version) {
+			notifySuccess(creating ? '메뉴를 등록했습니다.' : '메뉴를 수정했습니다.');
+		}
 	} catch (error) {
-		failWith(error.message);
+		if (ownsForm()) {
+			failWith(error.message);
+		}
 	} finally {
+		savingFormVersion.value = null;
 		saving.value = false;
 	}
 }
@@ -232,20 +248,29 @@ async function removeMenu() {
 		return;
 	}
 
+	const version = formVersion.value;
+	const ownsForm = () => modalOpen.value && formVersion.value === version;
 	saving.value = true;
 	formError.value = '';
 
 	try {
 		await deleteAdminMenu(selectedMenu.value.id);
-		deleteConfirmOpen.value = false;
-		modalOpen.value = false;
+		const closedOwnForm = ownsForm();
+		if (closedOwnForm) {
+			deleteConfirmOpen.value = false;
+			modalOpen.value = false;
+		}
 		await afterChange();
 
-		notifySuccess('메뉴를 삭제했습니다.');
+		if (closedOwnForm && formVersion.value === version) {
+			notifySuccess('메뉴를 삭제했습니다.');
+		}
 	} catch (error) {
 		// 확인창을 닫아 팝업의 오류 자리에서 이유를 보여준다
-		deleteConfirmOpen.value = false;
-		failWith(error.message);
+		if (ownsForm()) {
+			deleteConfirmOpen.value = false;
+			failWith(error.message);
+		}
 	} finally {
 		saving.value = false;
 	}
@@ -257,6 +282,9 @@ async function afterChange() {
 }
 
 onMounted(search);
+onScopeDispose(() => {
+	formVersion.value += 1;
+});
 </script>
 
 <template>
@@ -452,7 +480,7 @@ onMounted(search);
 					:disabled="saving"
 					@click="saveMenu"
 				>
-					{{ saving ? '저장 중…' : '저장' }}
+					{{ savingThisForm ? '저장 중…' : '저장' }}
 				</button>
 				<button class="admin-button admin-button--ghost" type="button" @click="modalOpen = false">
 					닫기

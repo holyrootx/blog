@@ -6,7 +6,12 @@ import vue from '@vitejs/plugin-vue';
 import { chromium } from 'playwright';
 
 let server, browser, page, posts, requests, errors, holdSave, pendingSave, saveFailure;
+let createRequest, createdPostRead;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
+const postEndpoint = '/api/v1/admin/blog/posts';
+const newPostId = 102;
+const newPostPath = `/admin/posts/${newPostId}`;
+const creationFailure = '새 글 저장에 실패했습니다.';
 const filters = { page: '3', size: '50', status: 'DRAFT', categoryId: '1', keyword: '이동' };
 const title = () => page.getByPlaceholder('글 제목', { exact: true });
 const save = () => page.getByRole('button', { name: '임시저장', exact: true });
@@ -33,6 +38,7 @@ beforeEach(async () => {
 		createdAt: '2026-10-11T10:00:00', updatedAt: '2026-10-11T10:00:00', views: 0,
 	}));
 	requests = []; errors = []; holdSave = false; pendingSave = null; saveFailure = null;
+	createRequest = null; createdPostRead = null;
 	page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 	page.setDefaultTimeout(6000);
 	page.on('pageerror', error => errors.push(error.message));
@@ -54,6 +60,10 @@ beforeEach(async () => {
 			]);
 		}
 		if (path === '/api/v1/admin/blog/posts') {
+			if (method === 'POST' && createRequest) {
+				createRequest.resolve(route);
+				return;
+			}
 			const q = url.searchParams;
 			const matching = posts.filter(post => (!q.get('keyword') || post.title.includes(q.get('keyword')))
 				&& (!q.get('categoryId') || String(post.categoryId) === q.get('categoryId'))
@@ -63,6 +73,18 @@ beforeEach(async () => {
 			return ok(route, { items: matching.slice(index * size, (index + 1) * size),
 				totalElements: matching.length, totalPages: Math.ceil(matching.length / size),
 				statusCounts: { all: posts.length, draft: posts.length }, page: index, size });
+		}
+		if (path === `${postEndpoint}/${newPostId}`) {
+			if (createdPostRead) {
+				createdPostRead.resolve(route);
+				createdPostRead = null;
+				return;
+			}
+			return ok(route, posts.find(post => post.id === newPostId));
+		}
+		if (path === `${postEndpoint}/${newPostId}/publish`) {
+			posts.find(post => post.id === newPostId).status = 'PUBLISHED';
+			return ok(route);
 		}
 		if (path === '/api/v1/admin/blog/posts/101') {
 			const post = posts.find(item => item.id === 101);
@@ -101,6 +123,70 @@ async function openEditorFromList() {
 async function waitForList() {
 	await page.waitForURL(url => url.pathname === '/admin/posts');
 	await page.waitForFunction(() => !document.querySelector('.admin-grid__loading'));
+}
+
+async function openNewPost() {
+	await page.getByRole('link', { name: '새 글 쓰기', exact: true }).click();
+	await page.waitForURL('**/admin/posts/new');
+	await title().waitFor();
+}
+
+async function fillNewPost(heading) {
+	await title().fill(heading);
+	await category().getByRole('combobox').click();
+	await page.getByRole('option', { name: '개발', exact: true }).click();
+	await page.getByPlaceholder('목록 카드와 검색 결과에 쓰입니다.').fill('테스트 요약');
+	await page.locator('[contenteditable=true]').first().fill('테스트 본문');
+}
+
+async function startCreate(action = 'save') {
+	createRequest = Promise.withResolvers();
+	if (action === 'publish') {
+		await page.getByRole('button', { name: '발행', exact: true }).click();
+		await page.getByRole('dialog').getByRole('button', { name: '확인', exact: true }).click();
+	} else {
+		await save().click();
+	}
+	return createRequest.promise;
+}
+
+function createdPost(route) {
+	const post = { ...route.request().postDataJSON(), id: newPostId, status: 'DRAFT',
+		updatedAt: '2026-10-11T10:02:00' };
+	posts.push(post);
+	return post;
+}
+
+const postWrites = () => requests.filter(({ method }) => method === 'POST').map(({ path }) => path);
+const draft = (id) => page.evaluate(key => JSON.parse(localStorage.getItem(`admin:post-draft:${key}`)), id);
+
+async function observeResponseConsumption() {
+	await page.addInitScript(() => {
+		const fetch = window.fetch.bind(window);
+		window.handledPostResponses = [];
+		window.fetch = async (input, options) => {
+			const response = await fetch(input, options);
+			const path = new URL(response.url).pathname;
+			if (path.startsWith('/api/v1/admin/blog/posts')) {
+				const read = response.json.bind(response);
+				response.json = async () => {
+					const data = await read();
+					// Let the actual API continuation and the resulting Vue updates run.
+					requestAnimationFrame(() => requestAnimationFrame(() => {
+						window.handledPostResponses.push(`${options?.method || 'GET'} ${path}`);
+					}));
+					return data;
+				};
+			}
+			return response;
+		};
+	});
+}
+
+async function waitForConsumed(route) {
+	const request = route.request();
+	await page.waitForFunction(key => window.handledPostResponses.includes(key),
+		`${request.method()} ${new URL(request.url()).pathname}`);
 }
 
 test('manual save returns to page 3 with 50 rows and every applied filter, even after an editor reload', async () => {
@@ -194,6 +280,100 @@ test('a delayed save cannot pull the user back after they have already left the 
 	await pendingSave();
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 	assert.deepEqual(query(), {});
+});
+
+for (const status of [200, 503]) {
+	test(`a late create ${status} leaves the next new editor and its draft alone`, async () => {
+		await observeResponseConsumption();
+		await page.goto(listUrl());
+		await openNewPost();
+		await fillNewPost('먼저 저장한 글');
+		const previous = await startCreate();
+		assert.equal(previous.request().postDataJSON().title, '먼저 저장한 글');
+		await page.getByRole('link', { name: '목록', exact: true }).click();
+		await waitForList();
+		await openNewPost();
+		await page.getByRole('dialog', { name: '작성 중이던 내용이 있습니다', exact: true })
+			.getByRole('button', { name: '버리기', exact: true }).click();
+		await fillNewPost('다른 새 글 초안');
+		await page.waitForFunction(() => JSON.parse(localStorage.getItem('admin:post-draft:new'))?.form.title === '다른 새 글 초안');
+		const before = await draft('new');
+		if (status === 200) {
+			createdPost(previous);
+			await ok(previous, newPostId);
+		} else {
+			await previous.fulfill({ status, json: { success: false, code: 'TEST_UNAVAILABLE', message: creationFailure } });
+		}
+		await waitForConsumed(previous);
+		assert.equal(new URL(page.url()).pathname, '/admin/posts/new');
+		assert.equal(await title().inputValue(), '다른 새 글 초안');
+		assert.deepEqual(await draft('new'), before);
+		assert.equal(await page.getByText(creationFailure, { exact: true }).count(), 0);
+		assert.equal(await page.getByText('임시저장했습니다.', { exact: true }).count(), 0);
+		assert.deepEqual(postWrites(), [postEndpoint]);
+	});
+}
+
+for (const leaveAfterCreate of [false, true]) {
+	test(`leaving a new publish during ${leaveAfterCreate ? 'its status read' : 'creation'} sends no publish request`, async () => {
+		await observeResponseConsumption();
+		await page.goto(listUrl());
+		await openNewPost();
+		await fillNewPost('발행 대기 중인 새 글');
+		const previous = await startCreate('publish');
+		const post = createdPost(previous);
+		let pendingRead;
+		if (leaveAfterCreate) {
+			const read = Promise.withResolvers();
+			createdPostRead = read;
+			await ok(previous, newPostId);
+			pendingRead = await read.promise;
+			await page.waitForURL(`**${newPostPath}`);
+		}
+		await page.goBack();
+		await waitForList();
+		if (pendingRead) {
+			await ok(pendingRead, post);
+		} else {
+			await ok(previous, newPostId);
+		}
+		await waitForConsumed(pendingRead ?? previous);
+		assert.equal(new URL(page.url()).pathname, '/admin/posts');
+		assert.deepEqual(postWrites(), [postEndpoint]);
+		assert.equal(await page.getByText('발행했습니다.', { exact: true }).count(), 0);
+	});
+}
+
+for (const keepTyping of [false, true]) {
+	test(`creating a draft opens its editor and ${keepTyping ? 'keeps additional input' : 'clears the saved backup'}`, async () => {
+		await page.goto(`${baseUrl()}admin/posts/new`);
+		await fillNewPost('서버에 저장한 제목');
+		const pending = await startCreate();
+		if (keepTyping) {
+			await title().fill('응답 전에 추가한 제목');
+		}
+		const post = createdPost(pending);
+		await ok(pending, newPostId);
+		await page.waitForURL(`**${newPostPath}`);
+		await page.getByText('임시저장했습니다.', { exact: true }).waitFor();
+		assert.equal(post.title, '서버에 저장한 제목');
+		assert.equal(await title().inputValue(), keepTyping ? '응답 전에 추가한 제목' : post.title);
+		assert.equal(await draft('new'), null);
+		assert.equal((await draft(newPostId))?.form.title, keepTyping ? '응답 전에 추가한 제목' : undefined);
+		assert.deepEqual(postWrites(), [postEndpoint]);
+	});
+}
+
+test('publishing a new post still creates it, then publishes that exact post', async () => {
+	await page.goto(`${baseUrl()}admin/posts/new`);
+	await fillNewPost('발행할 새 글');
+	const pending = await startCreate('publish');
+	createdPost(pending);
+	await ok(pending, newPostId);
+	await page.waitForURL(`**${newPostPath}`);
+	await page.getByRole('button', { name: '내리기', exact: true }).waitFor();
+	assert.equal(await title().inputValue(), '발행할 새 글');
+	assert.deepEqual(postWrites(), [postEndpoint, `${postEndpoint}/${newPostId}/publish`]);
 });
 
 test('changing a title out of the filter returns to the last valid page and fetches it', async () => {
