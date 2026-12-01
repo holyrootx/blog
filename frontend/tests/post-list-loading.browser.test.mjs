@@ -105,6 +105,88 @@ async function expectEmpty(keyword) {
 }
 
 for (const width of [1280, 390]) {
+	for (const [requestedPage, lastPage] of [[2, 1], [28, 13]]) {
+		test(`${width}px opens the last available page ${lastPage} only after choosing its link from page ${requestedPage}`, async () => {
+			await page.setViewportSize({ width, height: 900 });
+			const filters = { category: '1', sort: 'popular', q: '스프링' };
+			const queries = [];
+			const totalElements = (lastPage - 1) * 12 + 1;
+			await page.route('**/api/v1/blog/posts?*', route => {
+				const query = Object.fromEntries(new URL(route.request().url()).searchParams);
+				queries.push(query);
+				return ok(route, {
+					items: query.page === String(lastPage - 1) ? [post(3, '마지막 쪽 글')] : [],
+					totalElements, totalPages: lastPage,
+				});
+			});
+			const path = `posts?${new URLSearchParams({ page: String(requestedPage), ...filters })}`;
+			await page.goto(server.resolvedUrls.local[0] + path);
+
+			const link = list().getByRole('link', { name: `마지막 ${lastPage}쪽으로 가기`, exact: true });
+			await link.waitFor({ timeout: 2000 });
+			await list().getByText(`현재 조건의 글은 ${lastPage}쪽까지 있습니다.`, { exact: true }).waitFor();
+			assert.equal(await list().getByText('‘스프링’ 검색 결과가 없습니다.', { exact: true }).count(), 0);
+			assert.equal(await list().getByRole('navigation', { name: '페이지' }).count(), 0);
+			assert.equal(await fallback().count(), 0);
+			assert.equal(heldRecommendations.length, 0);
+			assert.equal(new URL(page.url()).searchParams.get('page'), String(requestedPage));
+			assert.equal(queries.length, 1);
+			const linkQuery = Object.fromEntries(new URL(await link.getAttribute('href'), page.url()).searchParams);
+			assert.deepEqual(linkQuery, lastPage === 1 ? filters : { page: String(lastPage), ...filters });
+
+			await link.focus();
+			await page.keyboard.press('Enter');
+			await list().getByRole('heading', { name: '마지막 쪽 글', exact: true }).waitFor();
+			assert.deepEqual(queries, [requestedPage, lastPage].map(number => ({
+				page: String(number - 1), size: '12', categoryId: '1', sort: 'popular', q: '스프링',
+			})));
+			assert.equal(await link.count(), 0);
+			assert.equal(heldRecommendations.length, 0);
+		});
+	}
+}
+
+test('zero search results on a later page keep the empty message and recommendation', async () => {
+	await page.goto(`${server.resolvedUrls.local[0]}posts?page=2&q=missing`);
+	await expectEmpty('missing');
+	await finish(await waitForRecommendation(), [post(9, '추천 글')]);
+	await fallback().getByRole('heading', { name: '추천 글', exact: true }).waitFor();
+	assert.equal(await list().getByRole('link', { name: /마지막.*쪽으로 가기/ }).count(), 0);
+	assert.equal(new URL(page.url()).searchParams.get('page'), '2');
+});
+
+test('a failed later page only offers retry until a successful response establishes the last page', async () => {
+	const initial = holdNextList('missing');
+	await page.goto(`${server.resolvedUrls.local[0]}posts?page=2&q=missing`);
+	await finish(await initial, null, 503);
+	const retry = list().getByRole('button', { name: '다시 시도', exact: true });
+	await retry.waitFor();
+	const link = list().getByRole('link', { name: '마지막 1쪽으로 가기', exact: true });
+	assert.equal(await link.count(), 0);
+	assert.equal(heldRecommendations.length, 0);
+	const retryResponse = holdNextList('missing');
+	await retry.click();
+	await finish(await retryResponse, { items: [], totalElements: 1, totalPages: 1 });
+	await link.waitFor();
+	assert.equal(await retry.count(), 0);
+	assert.equal(heldRecommendations.length, 0);
+	assert.equal(new URL(page.url()).searchParams.get('page'), '2');
+});
+
+test('an older search cannot show a last-page link over the current results', async () => {
+	const initial = holdNextList('first');
+	await page.goto(`${server.resolvedUrls.local[0]}posts?page=2&q=first`);
+	const old = await initial;
+	const next = holdNextList('second');
+	await navigate('/posts?q=second');
+	await finish(await next, { items: [post(2, '지금 찾은 글')], totalElements: 1, totalPages: 1 });
+	await finish(old, { items: [], totalElements: 1, totalPages: 1 });
+	await list().getByRole('heading', { name: '지금 찾은 글', exact: true }).waitFor();
+	assert.equal(await list().getByRole('link', { name: /마지막.*쪽으로 가기/ }).count(), 0);
+	assert.equal(heldRecommendations.length, 0);
+});
+
+for (const width of [1280, 390]) {
 	for (const cached of [false, true]) {
 		test(`${width}px retries the same filtered second page after a ${cached ? 'cached' : 'cold'} failure`, { timeout: 15000 }, async () => {
 			await page.setViewportSize({ width, height: 900 });

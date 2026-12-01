@@ -30,6 +30,7 @@ const posts = ref([]);
 const fallbackPosts = ref([]);
 const totalElements = ref(0);
 const totalPages = ref(0);
+const lastAvailablePage = ref(null);
 const categoriesLoading = ref(true);
 const failed = ref(false);
 const refreshFailed = ref(false);
@@ -116,6 +117,7 @@ async function load({ retry = false } = {}) {
 		retryAttempt.value = null;
 		fallbackPosts.value = [];
 		hasRequestedFallback = false;
+		lastAvailablePage.value = null;
 	}
 
 	await sections.load('posts', {
@@ -125,7 +127,9 @@ async function load({ retry = false } = {}) {
 			posts.value = result.items;
 			totalElements.value = result.totalElements;
 			totalPages.value = result.totalPages;
-			if (result.items.length > 0 || !condition.keyword) {
+			const outOfRange = result.items.length === 0 && result.totalPages > 0 && condition.page > result.totalPages;
+			lastAvailablePage.value = outOfRange ? result.totalPages : null;
+			if (outOfRange || result.items.length > 0 || !condition.keyword) {
 				sections.cancel('fallback');
 				fallbackPosts.value = [];
 			} else if (!hasRequestedFallback) {
@@ -292,6 +296,13 @@ loadCategories().then((found) => {
 				</div>
 			</article>
 		</div>
+		<div v-else-if="lastAvailablePage" class="post-list__empty">
+			<p>현재 조건의 글은 {{ lastAvailablePage }}쪽까지 있습니다.</p>
+			<RouterLink
+				class="ui-button"
+				:to="{ name: 'post-list', query: queryFor({ page: String(lastAvailablePage) }) }"
+			>마지막 {{ lastAvailablePage }}쪽으로 가기</RouterLink>
+		</div>
 		<template v-else-if="!failed && posts.length === 0">
 			<!--
 				검색어 뒤에 조사를 붙이지 않는다. 와/과, 이/가 는 앞말 받침에 따라 달라지는데
@@ -379,7 +390,7 @@ loadCategories().then((found) => {
 			</RouterLink>
 		</div>
 
-		<nav v-if="totalPages > 1" class="post-pager" aria-label="페이지">
+		<nav v-if="totalPages > 1 && !lastAvailablePage" class="post-pager" aria-label="페이지">
 			<!--
 				앞 묶음으로는 그 묶음의 마지막 쪽으로 간다. 10쪽에서 11쪽으로 넘어왔다면
 				돌아갈 곳도 10쪽이다 — 1쪽으로 보내면 읽던 자리를 잃는다
