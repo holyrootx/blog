@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref } from 'vue';
+import { onBeforeUnmount, reactive, ref } from 'vue';
 import { createBlock } from '../data/postEditorBlocks';
 import { uploadAdminImage } from '../api/adminApi';
 import { DEFAULT_IMAGE_ALIGN, MAX_IMAGE_WIDTH, MIN_IMAGE_WIDTH, clampImageWidth } from '../../../shared/post/postImageMarkdown';
@@ -7,9 +7,9 @@ export function useEditorImages({ blocks, sync }) {
 	const resizingId = ref('');
 	let stopResize = null;
 
-	// 올리는 중인 블록 id 와 실패 메시지. 블록마다 따로 둔다 — 여러 장을 한꺼번에 놓을 수 있다
-	const uploadingIds = ref([]);
-	const uploadErrors = ref({});
+	// 기록에서 같은 블록이 돌아왔을 때만, 같은 업로드의 결과를 다시 적용한다.
+	const uploads = reactive(new Map());
+	let nextUpload = 0;
 
 	// 만들어 둔 임시 주소. 화면을 떠날 때 돌려주지 않으면 그림이 메모리에 계속 남는다
 	const objectUrls = [];
@@ -17,12 +17,54 @@ export function useEditorImages({ blocks, sync }) {
 
 	onBeforeUnmount(() => {
 		active = false;
-		objectUrls.forEach((url) => URL.revokeObjectURL(url));
+		objectUrls.splice(0).forEach((url) => URL.revokeObjectURL(url));
+		uploads.clear();
 		stopResize?.();
 	});
 
+	function uploadFor(block) {
+		const upload = block.type === 'image' ? uploads.get(block.uploadAttempt) : null;
+		return upload?.blockId === block.id ? upload : null;
+	}
+
 	function isUploading(block) {
-		return uploadingIds.value.includes(block.id);
+		return uploadFor(block)?.pending === true;
+	}
+
+	function uploadErrorFor(block) {
+		return uploadFor(block)?.error ?? '';
+	}
+
+	function applyUploadResult(block) {
+		const upload = uploadFor(block);
+		if (upload?.error) {
+			block.previewUrl = '';
+		} else if (upload?.url && block.url !== upload.url) {
+			block.url = upload.url;
+			block.alt = block.alt || upload.alt;
+		}
+	}
+
+	function restoreUploadResults() {
+		blocks.value.forEach(applyUploadResult);
+	}
+
+	function currentBlock(id, attempt) {
+		return blocks.value.find((item) => item.type === 'image' && item.id === id && item.uploadAttempt === attempt);
+	}
+
+	function finishUpload(id, attempt, result) {
+		if (!active) {
+			return;
+		}
+		uploads.set(attempt, { blockId: id, ...result });
+		const current = currentBlock(id, attempt);
+		if (current) {
+			applyUploadResult(current);
+			if (result.url) {
+				sync();
+			}
+		}
 	}
 
 	function pickImageFor(block) {
@@ -42,52 +84,40 @@ export function useEditorImages({ blocks, sync }) {
 	}
 
 	async function uploadInto(block, file) {
-		if (isUploading(block)) {
+		const current = blocks.value.find((item) => item.type === 'image' && item.id === block.id);
+		if (!active || !current || isUploading(current)) {
 			return;
 		}
 
+		const attempt = ++nextUpload;
+		current.uploadAttempt = attempt;
+		uploads.set(attempt, { blockId: current.id, pending: true });
+
 		// 고른 파일을 먼저 보여준다. 올리는 데 걸리는 시간만큼 빈 자리를 보고 있을 이유가 없다 —
 		// 같은 그림이 이미 이 컴퓨터에 있는데 올렸다가 다시 받아오면 그만큼 더 기다린다
-		block.previewUrl = URL.createObjectURL(file);
-		objectUrls.push(block.previewUrl);
+		current.previewUrl = URL.createObjectURL(file);
+		objectUrls.push(current.previewUrl);
+
+		// 크기 확인이 다음 장면을 기록하기 전에 현재 업로드 시도부터 기록한다.
+		sync();
 
 		// 원본 크기는 파일에만 달린 값이라 업로드 응답을 기다릴 이유가 없다.
 		// 서버는 이 값을 모른다 — 알아내게 하려면 이미지를 통째로 메모리에 펼쳐야 한다
-		readNaturalSize(block, block.previewUrl);
-
-		uploadingIds.value = [...uploadingIds.value, block.id];
-		delete uploadErrors.value[block.id];
+		readNaturalSize(current.id, attempt, current.previewUrl);
 
 		try {
 			const image = await uploadAdminImage(file);
 
-			if (!active) {
-				return;
-			}
-			const current = blocks.value.find((item) => item.id === block.id);
-			if (!current) {
-				return;
-			}
 			if (!image?.url) {
 				throw new Error('업로드한 이미지 주소를 받지 못했습니다. 다시 골라 주세요.');
 			}
-			block = current;
-			block.url = image.url;
 			// 대체 텍스트 기본값을 파일 이름으로 둔다. 비워 두면 화면 낭독기가 읽을 것이 없다
-			block.alt = block.alt || image.originalName.replace(/\.[^.]+$/, '');
-
-			sync();
+			finishUpload(current.id, attempt, {
+				url: image.url,
+				alt: (image.originalName ?? file.name).replace(/\.[^.]+$/, ''),
+			});
 		} catch (error) {
-			if (!active || !blocks.value.some((item) => item.id === block.id)) {
-				return;
-			}
-			// 올라가지 않은 그림을 올라간 것처럼 보여주면 안 된다
-			block.previewUrl = '';
-
-			// 실패한 블록은 지우지 않는다. 지우면 어디에 무엇을 넣으려 했는지 사라진다
-			uploadErrors.value = { ...uploadErrors.value, [block.id]: error.message };
-		} finally {
-			uploadingIds.value = uploadingIds.value.filter((id) => id !== block.id);
+			finishUpload(current.id, attempt, { error: error?.message || '이미지를 업로드하지 못했습니다. 다시 골라 주세요.' });
 		}
 	}
 
@@ -98,11 +128,12 @@ export function useEditorImages({ blocks, sync }) {
 	 * 아래 글이 밀리지 않는다. 못 읽으면 값을 비워 둔다 — 크기 정보가 없던
 	 * 예전 글과 같은 상태이고, 글이 밀릴 뿐 깨지지는 않는다.
 	 */
-	function readNaturalSize(block, source) {
+	function readNaturalSize(id, attempt, source) {
 		const probe = new Image();
 
 		probe.addEventListener('load', () => {
-			if (!active || !blocks.value.includes(block)) {
+			const block = currentBlock(id, attempt);
+			if (!active || !block) {
 				return;
 			}
 			block.naturalWidth = probe.naturalWidth;
@@ -118,7 +149,6 @@ export function useEditorImages({ blocks, sync }) {
 		const block = createBlock('image');
 
 		blocks.value.splice(afterIndex + 1, 0, block);
-		sync();
 		uploadInto(block, file);
 	}
 
@@ -263,10 +293,10 @@ export function useEditorImages({ blocks, sync }) {
 	}
 
 	return {
-		uploadingIds,
-		uploadErrors,
 		resizingId,
 		isUploading,
+		uploadErrorFor,
+		restoreUploadResults,
 		pickImageFor,
 		onPaste,
 		imageFilesOf,
