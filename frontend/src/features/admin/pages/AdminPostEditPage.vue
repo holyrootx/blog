@@ -77,6 +77,7 @@ const imageSaveBlockReason = computed(() => {
 const formError = ref('');
 const savedMessage = ref('');
 let active = true;
+let formSave = null;
 
 const confirmAction = ref('');
 
@@ -185,6 +186,28 @@ function failWith(message) {
 	notifyError(message);
 }
 
+function isCurrentEditor(context, id) {
+	return active && imageContext.value === context && postId.value === id;
+}
+
+function startFormSave() {
+	const save = { context: imageContext.value, postId: postId.value };
+	formSave = save;
+	saving.value = true;
+	return save;
+}
+
+function ownsFormSave(save, id = save.postId) {
+	return formSave === save && isCurrentEditor(save.context, id);
+}
+
+function endFormSave(save) {
+	if (formSave === save) {
+		formSave = null;
+		saving.value = false;
+	}
+}
+
 async function save() {
 	if (saving.value || imageSaveBlockReason.value || !canSave.value) {
 		return;
@@ -197,26 +220,27 @@ async function save() {
 		return;
 	}
 
-	saving.value = true;
+	const operation = startFormSave();
 	formError.value = '';
 	savedMessage.value = '';
 
 	try {
 		if (isNew.value) {
-			await createFromForm();
+			if (await createFromForm(operation) === null || !ownsFormSave(operation)) {
+				return;
+			}
 
 			notifySuccess(`${saveLabel.value}했습니다.`);
 		} else {
-			const targetPostId = postId.value;
 			await persistForm();
-			if (!active || postId.value !== targetPostId) {
+			if (!ownsFormSave(operation)) {
 				return;
 			}
 
 			// 서버가 저장하면서 updatedAt 을 바꾼다.
 			// 안 받아오면 두 번째 저장이 옛 값을 보내 충돌로 막힌다
 			await refreshServerState();
-			if (!active || postId.value !== targetPostId) {
+			if (!ownsFormSave(operation)) {
 				return;
 			}
 
@@ -233,10 +257,12 @@ async function save() {
 			}
 		}
 	} catch (error) {
-		saveDraftNow();
-		failWith(error.message);
+		if (ownsFormSave(operation)) {
+			saveDraftNow();
+			failWith(error.message);
+		}
 	} finally {
-		saving.value = false;
+		endFormSave(operation);
 	}
 }
 
@@ -259,24 +285,35 @@ function buildRequest() {
  * 서버에 있던 예전 본문이 공개된다.
  */
 async function persistForm() {
+	const context = imageContext.value;
+	const targetId = postId.value;
 	const snapshot = JSON.stringify({ ...form });
 	saveDraftNow();
-	await updateAdminPost(postId.value, buildRequest());
-	acknowledgeSavedForm(snapshot);
-	return postId.value;
+	await updateAdminPost(targetId, buildRequest());
+	if (isCurrentEditor(context, targetId)) {
+		acknowledgeSavedForm(snapshot);
+	}
+	return targetId;
 }
 
 /** 본문은 그대로 두고 서버 상태(수정 시각·발행 상태)만 다시 읽는다 */
 async function refreshServerState() {
+	const context = imageContext.value;
+	const targetId = postId.value;
 	try {
-		const post = await getAdminPost(postId.value);
+		const post = await getAdminPost(targetId);
+		if (!isCurrentEditor(context, targetId)) {
+			return;
+		}
 
 		serverUpdatedAt.value = post.updatedAt;
 		status.value = post.status;
 		publishedAt.value = post.publishedAt;
 	} catch (error) {
 		// 상태를 못 읽어도 저장 자체는 끝났다. 다음 저장에서 충돌이 뜨면 그때 알린다
-		console.warn(error);
+		if (isCurrentEditor(context, targetId)) {
+			console.warn(error);
+		}
 	}
 }
 
@@ -328,7 +365,7 @@ async function runConfirmedAction() {
 		return;
 	}
 
-	saving.value = true;
+	const operation = startFormSave();
 	formError.value = '';
 	savedMessage.value = '';
 	retryAction.value = '';
@@ -338,7 +375,10 @@ async function runConfirmedAction() {
 	try {
 		// 새 글은 서버에 아직 없다. 만들어야 발행할 대상이 생긴다 —
 		// 사용자에게는 발행 한 번이고, 저장을 먼저 시키지 않는다
-		const targetId = isNew.value ? await createFromForm() : await persistForm();
+		const targetId = isNew.value ? await createFromForm(operation) : await persistForm();
+		if (targetId === null || !ownsFormSave(operation)) {
+			return;
+		}
 		saved = true;
 
 		if (imageSaveBlockReason.value) {
@@ -348,12 +388,21 @@ async function runConfirmedAction() {
 			throw new Error('저장 중 추가한 내용이 있습니다. 다시 시도하면 추가한 내용까지 저장합니다.');
 		}
 		await changeStatus(action, targetId);
+		if (!ownsFormSave(operation)) {
+			return;
+		}
 
 		confirmAction.value = '';
 		await refreshServerState();
+		if (!ownsFormSave(operation)) {
+			return;
+		}
 
 		notifySuccess(publishedMessage(action));
 	} catch (error) {
+		if (!ownsFormSave(operation)) {
+			return;
+		}
 		confirmAction.value = '';
 
 		// 어디까지 됐는지가 사용자의 다음 행동을 정한다.
@@ -366,7 +415,7 @@ async function runConfirmedAction() {
 			failWith(error.message);
 		}
 	} finally {
-		saving.value = false;
+		endFormSave(operation);
 	}
 }
 
@@ -395,27 +444,39 @@ function changeStatus(action, targetId = postId.value) {
 	return publishAdminPost(targetId, scheduledAt.value || null);
 }
 
-/** 새 글을 만들고 그 id 를 돌려준다. 주소도 그 글을 가리키게 바꾼다 */
+/** 새 글을 만든 작업이 편집기를 계속 쓰는 동안에만 생성된 글로 이동한다. */
 let createdPostId = null;
-async function createFromForm() {
+async function createFromForm(operation) {
 	const snapshot = JSON.stringify({ ...form });
 	saveDraftNow();
-	const newId = await createAdminPost(buildRequest());
+	const newId = Number(await createAdminPost(buildRequest()));
+	if (!ownsFormSave(operation)) {
+		return null;
+	}
+
 	acknowledgeSavedForm(snapshot);
 	// 요청 중 추가한 입력도 수정 화면에서 복구할 수 있게 새 글의 키로 옮긴다.
 	if (JSON.stringify({ ...form }) !== snapshot) {
 		savePostDraft(String(newId), { ...form }, null);
 	}
-	clearPostDraft('new');
-	createdPostId = Number(newId);
-	await router.replace({ name: 'admin-post-edit', params: { postId: newId } });
+	createdPostId = newId;
+	try {
+		await router.replace({ name: 'admin-post-edit', params: { postId: newId } });
+	} finally {
+		if (createdPostId === newId) {
+			createdPostId = null;
+		}
+	}
+	if (!ownsFormSave(operation, newId)) {
+		return null;
+	}
+	operation.postId = newId;
+
 	// 이동 직전 이탈 가드가 new 보관본을 다시 남길 수 있다. 해당 글로 이동한 뒤에
 	// 정리해야 다음 새 글에 섞이지 않고, 이동이 취소됐을 때는 복구본을 유지한다.
-	if (postId.value === Number(newId)) {
-		clearPostDraft('new');
-	}
+	clearPostDraft('new');
 	await refreshServerState();
-	return newId;
+	return ownsFormSave(operation) ? newId : null;
 }
 
 async function cancelSchedule() {
@@ -517,6 +578,10 @@ async function runDelete() {
 
 async function enter() {
 	imageContext.value += 1;
+	if (formSave) {
+		endFormSave(formSave);
+		confirmAction.value = '';
+	}
 	bodyUploads.value = { pending: 0, failed: 0 };
 	thumbnailUploads.value = { pending: 0, failed: 0 };
 	resetDraftPrompt();
@@ -570,7 +635,7 @@ onBeforeRouteLeave(() => {
 
 // 같은 화면에서 대상이 바뀌는 경우 (새 글 저장 후 수정 화면이 되는 등)
 watch(postId, (id) => {
-	if (id === createdPostId) {
+	if (createdPostId !== null && id === createdPostId) {
 		createdPostId = null;
 		return;
 	}
