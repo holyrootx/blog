@@ -37,6 +37,8 @@ const refreshFailed = ref(false);
 const retryAttempt = ref(null);
 const retryButton = ref(null);
 const titleElement = ref(null);
+const resultGrid = ref(null);
+let pendingPageFocus = null;
 let hasRequestedFallback = false;
 
 const sections = useSectionLoader(['posts', 'fallback']);
@@ -212,8 +214,39 @@ function clearKeyword() {
 	router.push({ name: 'post-list', query: queryFor({ q: '', page: '' }) });
 }
 
+function rememberKeyboardPage(event) {
+	const link = event.target.closest('a[href]');
+	pendingPageFocus = event.detail === 0 && link && link === document.activeElement && link.href !== window.location.href
+		? { link, href: link.getAttribute('href') } : null;
+}
+
+function leavePageLink(event) {
+	if (event.target === pendingPageFocus?.link && event.relatedTarget) {
+		pendingPageFocus = null;
+	}
+}
+
 // 주소가 바뀌면 다시 불러온다. 페이지·카테고리·정렬이 전부 주소에 있어서 이 하나로 끝난다
 watch(() => route.fullPath, () => load(), { immediate: true });
+
+// 새 결과가 그려졌을 때만 이동한다. 응답 전에 다른 곳으로 간 사용자의 초점은 그대로 둔다.
+watch([() => route.fullPath, loading], ([path, busy]) => {
+	if (!pendingPageFocus) {
+		return;
+	}
+	const { link, href } = pendingPageFocus;
+	if (router.resolve(path).href !== href) {
+		pendingPageFocus = null;
+		return;
+	}
+	if (!busy) {
+		pendingPageFocus = null;
+		const focused = document.activeElement;
+		if (focused === link || (!link.isConnected && focused === document.body)) {
+			resultGrid.value?.focus();
+		}
+	}
+}, { flush: 'post' });
 
 // 헤더도 같은 값을 쓴다. 같이 쓰는 자리를 거치므로 한 화면에 요청이 한 번만 나간다
 loadCategories().then((found) => {
@@ -362,7 +395,7 @@ loadCategories().then((found) => {
 			</section>
 		</template>
 
-		<div v-else-if="!failed" class="post-grid">
+		<section v-else-if="!failed" ref="resultGrid" class="post-grid" :aria-label="`${page}쪽 글 목록`" tabindex="-1">
 			<RouterLink
 				v-for="post in posts"
 				:key="post.id"
@@ -388,9 +421,15 @@ loadCategories().then((found) => {
 				</div>
 				<ViewedPostBadge :post-id="post.id" />
 			</RouterLink>
-		</div>
+		</section>
 
-		<nav v-if="totalPages > 1 && !lastAvailablePage" class="post-pager" aria-label="페이지">
+		<nav
+			v-if="totalPages > 1 && !lastAvailablePage"
+			class="post-pager"
+			aria-label="페이지"
+			@click.capture.exact="rememberKeyboardPage"
+			@focusout="leavePageLink"
+		>
 			<!--
 				앞 묶음으로는 그 묶음의 마지막 쪽으로 간다. 10쪽에서 11쪽으로 넘어왔다면
 				돌아갈 곳도 10쪽이다 — 1쪽으로 보내면 읽던 자리를 잃는다
