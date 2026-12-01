@@ -71,7 +71,8 @@ const postRow = page => page.getByRole('row').filter({ hasText: post.title });
 const editLink = page => postRow(page).getByRole('link', { name: `${post.title} 편집`, exact: true });
 
 async function expectEditor(page) {
-	await page.waitForFunction(title => document.querySelector('input[placeholder="글 제목"]')?.value === title, post.title);
+	// Modified clicks can open the editor in a background tab without animation frames.
+	await page.waitForFunction(title => document.querySelector('input[placeholder="글 제목"]')?.value === title, post.title, { polling: 50 });
 	const url = new URL(page.url());
 	assert.equal(url.pathname, '/admin/posts/101');
 	assert.deepEqual(Object.fromEntries(url.searchParams), filters);
