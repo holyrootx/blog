@@ -10,8 +10,9 @@
 
 import {
 	DEFAULT_IMAGE_ALIGN,
-	IMAGE_LINE_PATTERN,
+	escapeImageAlt,
 	formatImageTitle,
+	parseImageLine,
 	parseImageTitle,
 } from '../../../shared/post/postImageMarkdown.js';
 import { isListType, orderedNumberAt } from './postEditorShortcuts.js';
@@ -96,10 +97,10 @@ export function firstImageUrlOf(markdown) {
 			continue;
 		}
 
-		const image = line.replace(/^\s+/, '').match(IMAGE_LINE_PATTERN);
+		const image = parseImageLine(line.trimStart());
 
 		if (image) {
-			return image[2];
+			return image.url;
 		}
 	}
 
@@ -370,13 +371,13 @@ export function toEditorBlocks(markdown) {
 
 		// 줄 전체가 이미지일 때만 블록으로 만든다. 문장 안에 섞인 이미지는
 		// 문단의 인라인 표기로 남겨 둔다 — 블록으로 끌어내면 문장이 끊긴다
-		const image = lead.match(IMAGE_LINE_PATTERN);
+		const image = parseImageLine(lead);
 		if (image) {
 			flushParagraph();
 			blocks.push(createBlock('image', {
-				alt: image[1],
-				url: image[2],
-				...parseImageTitle(image[3]),
+				alt: image.alt,
+				url: image.url,
+				...parseImageTitle(image.title),
 			}));
 			continue;
 		}
@@ -508,7 +509,7 @@ function serialize(block, orderedCount) {
 			// 열었다 저장해도 원문 그대로여야 한다
 			const title = formatImageTitle(block);
 
-			return `![${block.alt ?? ''}](${block.url ?? ''}${title ? ` "${title}"` : ''})`;
+			return `![${escapeImageAlt(block.alt)}](${block.url ?? ''}${title ? ` "${title}"` : ''})`;
 		}
 		case 'divider':
 			return '---';
