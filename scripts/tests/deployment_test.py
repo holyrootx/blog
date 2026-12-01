@@ -250,6 +250,7 @@ class PublicHttpContractTest(unittest.TestCase):
     def test_real_http_status_content_type_and_proxy_failures(self):
         faults = {}
         methods = []
+        index = SmokeTest.INDEX.replace(b"<head>", b'<head><script src="/theme-init.js"></script>')
         origin = None
 
         class Handler(BaseHTTPRequestHandler):
@@ -266,8 +267,8 @@ class PublicHttpContractTest(unittest.TestCase):
                 elif path == "/posts/7":
                     status, kind, body = 200, "text/html", PublicRoutesTest.HTML.replace(b"https://public", origin.encode())
                 elif path in ("/", "/oauth/callback"):
-                    status, kind, body = 200, "text/html", SmokeTest.INDEX
-                elif path == "/assets/app.js":
+                    status, kind, body = 200, "text/html", index
+                elif path in ("/theme-init.js", "/assets/app.js"):
                     status, kind, body = 200, "application/javascript", b"window.ready = true"
                 else:
                     status, kind, body = 404, "text/html", b"not found"
@@ -288,6 +289,9 @@ class PublicHttpContractTest(unittest.TestCase):
             try:
                 SMOKE.verify(origin, origin)
                 for path, result in [
+                    ("/assets/app.js", (404, "text/html", b"not found")),
+                    ("/assets/app.js", (200, "text/html", index)),
+                    ("/assets/app.js", (200, "text/javascript", b"")),
                     ("/api/v1/blog/posts", (502, "text/html", b"proxy failed")),
                     ("/api/v1/blog/posts", (200, "text/html", SmokeTest.INDEX)),
                     ("/posts/7", (200, "text/html", SmokeTest.INDEX)),
