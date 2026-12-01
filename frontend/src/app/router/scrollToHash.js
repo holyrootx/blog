@@ -7,10 +7,12 @@ export const SCROLL_OFFSET = 88;
 /** 본문 제목 등 일반 해시의 렌더 대기 한도. 댓글 조회에는 적용하지 않는다. */
 const WAIT_LIMIT_MS = 2000;
 let navigationGeneration = 0;
+let pendingPostHeading = null;
 const scrollMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
 
 export function scrollToHash(to, from, savedPosition) {
 	const generation = ++navigationGeneration;
+	pendingPostHeading?.abort();
 	cancelCommentTargetNavigation();
 	const comment = to.name === 'post-detail' && /^[1-9]\d*$/.test(String(to.params.id))
 		&& /^#comment-([1-9]\d*)$/.exec(to.hash);
@@ -37,8 +39,30 @@ export function scrollToHash(to, from, savedPosition) {
 		return { top: 0 };
 	}
 
-	return waitForElement(to.hash).then(async (found) => {
-		if (generation !== navigationGeneration) {
+	return resolveHashPosition(to, generation);
+}
+
+async function resolveHashPosition(to, generation) {
+	const skeleton = to.name === 'post-detail' && /^#section-[1-9]\d*$/.test(to.hash)
+		? document.querySelector('.post-article--skeleton') : null;
+	const controller = skeleton ? new AbortController() : null;
+	const isCurrent = () => generation === navigationGeneration && !controller?.signal.aborted;
+
+	try {
+		let found;
+		if (skeleton) {
+			pendingPostHeading = controller;
+			// 첫 본문이 늦어도 절 링크는 유효하다. 사용자가 먼저 움직이면 그 위치를 지킨다.
+			const cancel = () => controller.abort();
+			for (const event of ['wheel', 'touchmove', 'scroll']) {
+				window.addEventListener(event, cancel, { passive: true, signal: controller.signal });
+			}
+			await waitForArticle(skeleton, controller.signal);
+			found = document.getElementById(to.hash.slice(1));
+		} else {
+			found = await waitForElement(to.hash);
+		}
+		if (!isCurrent()) {
 			return false;
 		}
 		if (!found) {
@@ -47,11 +71,34 @@ export function scrollToHash(to, from, savedPosition) {
 
 		// 첫 진입에서 글꼴이 바뀌면 제목 위치도 달라진다. 실제 배치가 정해진 뒤 잰다.
 		await waitForFonts();
-		if (generation !== navigationGeneration) {
+		if (!isCurrent()) {
 			return false;
 		}
 		revealHeading(to.hash);
 		return { el: to.hash, top: SCROLL_OFFSET, behavior: scrollMotion() };
+	} finally {
+		controller?.abort();
+		if (pendingPostHeading === controller) {
+			pendingPostHeading = null;
+		}
+	}
+}
+
+function waitForArticle(skeleton, signal) {
+	return new Promise(resolve => {
+		const observer = new MutationObserver(() => {
+			if (!skeleton.isConnected) {
+				finish();
+			}
+		});
+		function finish() {
+			observer.disconnect();
+			signal.removeEventListener('abort', finish);
+			resolve();
+		}
+		signal.addEventListener('abort', finish, { once: true });
+		// 404나 조회 실패는 스켈레톤의 부모까지 교체한다.
+		observer.observe(document.body, { childList: true, subtree: true });
 	});
 }
 

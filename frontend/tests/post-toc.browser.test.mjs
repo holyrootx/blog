@@ -186,3 +186,108 @@ test('an unavailable font cannot keep a heading navigation pending indefinitely'
 	}));
 	await link(3).click(); await arrived(3); await assertAnchor(3);
 });
+
+async function openWithHeldBody(hash) {
+	const delivery = Promise.withResolvers();
+	await page.route('**/api/v1/blog/posts/1', route => delivery.resolve(route), { times: 1 });
+	await page.clock.install();
+	await page.goto(base() + hash);
+	let timer;
+	const timeout = new Promise((_, reject) => {
+		timer = setTimeout(() => reject(new Error('The post GET did not reach its handler')), 7000);
+	});
+	const route = await Promise.race([delivery.promise, timeout]).finally(() => clearTimeout(timer));
+	await page.locator('.post-article--skeleton').waitFor();
+	// 이전 DOM 대기 한도보다 늦게 본문을 전달한다. 스크롤 성공/실패는 해제 조건에 쓰지 않는다.
+	await page.clock.runFor(2200);
+	return route;
+}
+
+test('a cold section link still reaches the right duplicate heading after the body arrives', async () => {
+	postContent = ['## 같은 제목', ...paragraphs, '## 같은 제목', '둘째 절의 본문', ...paragraphs].join('\n\n');
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	const route = await openWithHeldBody('#section-2');
+	await route.fallback();
+	await arrived(2);
+	await assertAnchor(2);
+	assert.equal(await page.locator('#section-2').evaluate(h => h.nextElementSibling.textContent), '둘째 절의 본문');
+});
+
+test('scrolling before a cold section arrives keeps the reader’s chosen position', async () => {
+	const route = await openWithHeldBody('#section-2');
+	await page.mouse.wheel(0, 280);
+	await page.waitForFunction(() => scrollY > 0);
+	const calls = await page.evaluate(() => window.scrollCalls.length);
+	await route.fallback();
+	await page.locator('#section-2').waitFor({ state: 'attached' });
+	await page.clock.runFor(2500);
+	assert.equal(await page.evaluate(() => window.scrollCalls.length), calls);
+	assert.equal(new URL(page.url()).hash, '#section-2');
+});
+
+test('another post’s section keeps its position when the previous cold body arrives', async () => {
+	await page.route('**/api/v1/blog/posts/2', route => route.fulfill({ json: { success: true, data: {
+		id: 2, title: '다음 글', content, publishedAt: '2026-10-15T00:00:00',
+	} } }));
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	const route = await openWithHeldBody('#section-2');
+	await page.evaluate(async () => {
+		const { default: router } = await import('/src/app/router/index.js');
+		await router.push('/posts/2#section-3');
+	});
+	await page.getByRole('heading', { name: '다음 글', exact: true }).waitFor();
+	await arrived(3);
+	const calls = await page.evaluate(() => window.scrollCalls.length);
+	await route.fallback();
+	await page.clock.runFor(2500);
+	assert.equal(new URL(page.url()).pathname, '/posts/2');
+	assert.equal(new URL(page.url()).hash, '#section-3');
+	await arrived(3);
+	assert.equal(await page.evaluate(() => window.scrollCalls.length), calls);
+});
+
+for (const status of [200, 503]) {
+	test(`a cold missing section finishes after the post responds HTTP ${status}`, async () => {
+		const route = await openWithHeldBody('#section-99');
+		await resetSamples();
+		if (status === 200) {
+			await route.fallback();
+			await page.locator('#section-1').waitFor({ state: 'attached' });
+		} else {
+			await route.fulfill({ status, json: { success: false, message: '일시적으로 불러올 수 없습니다.' } });
+			await page.getByRole('button', { name: '다시 시도', exact: true }).waitFor();
+		}
+		await page.waitForFunction(() => window.scrollCalls.some(call => call?.top === 0));
+		assert.equal(await page.locator('#section-99').count(), 0);
+	});
+}
+
+test('a generic hash can reach its rendered element while the cold post is still loading', async () => {
+	// 짧은 스켈레톤 문서 끝에도 제목 아래로 뷰포트가 들어갈 여유를 둔다.
+	await page.setViewportSize({ width: 1280, height: 360 });
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	const route = await openWithHeldBody('#comments-title');
+	try {
+		await page.waitForFunction(() => Math.abs(document.getElementById('comments-title').getBoundingClientRect().top - 88) < 2);
+	} finally {
+		await route.fallback();
+	}
+});
+
+test('back restores the saved reading position even when the URL names an earlier section', async () => {
+	await page.emulateMedia({ reducedMotion: 'reduce' });
+	await open('#section-2');
+	await arrived(2);
+	await page.mouse.wheel(0, 320);
+	await page.waitForFunction(() => document.getElementById('section-2').getBoundingClientRect().bottom < 0);
+	const saved = await page.evaluate(() => scrollY);
+	await page.evaluate(async () => {
+		const { default: router } = await import('/src/app/router/index.js');
+		await router.push('/privacy');
+	});
+	await page.getByRole('heading', { level: 1 }).waitFor();
+	await page.goBack();
+	await page.locator('#section-2').waitFor({ state: 'attached' });
+	await page.waitForFunction(y => Math.abs(scrollY - y) < 2, saved);
+	assert.equal(new URL(page.url()).hash, '#section-2');
+});
