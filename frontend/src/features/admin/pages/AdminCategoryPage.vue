@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, onScopeDispose, reactive, ref } from 'vue';
 
 import {
 	createAdminCategory,
@@ -50,6 +50,9 @@ const formOpen = ref(false);
 const formMode = ref('create');
 const form = reactive({ ...EMPTY_FORM });
 const editingId = ref(null);
+const formVersion = ref(0);
+const savingFormVersion = ref(null);
+const savingThisForm = computed(() => savingFormVersion.value === formVersion.value);
 
 // 여러 건(체크박스)과 한 건(수정 팝업)은 확인창이 다르다
 const deleteConfirmOpen = ref(false);
@@ -107,6 +110,7 @@ function reset() {
 }
 
 function openCreateForm() {
+	formVersion.value += 1;
 	formMode.value = 'create';
 	editingId.value = null;
 	formError.value = '';
@@ -118,6 +122,7 @@ function openCreateForm() {
 }
 
 function openEditForm(category) {
+	formVersion.value += 1;
 	formMode.value = 'edit';
 	editingId.value = category.id;
 	formError.value = '';
@@ -135,7 +140,11 @@ async function saveCategory() {
 		return;
 	}
 
+	const version = formVersion.value;
+	const creating = formMode.value === 'create';
+	const ownsForm = () => formOpen.value && formVersion.value === version;
 	saving.value = true;
+	savingFormVersion.value = version;
 	formError.value = '';
 
 	// 순서를 비워두면 서버가 마지막 다음 번호를 매긴다
@@ -143,26 +152,32 @@ async function saveCategory() {
 		name: form.name.trim(),
 		sortOrder: form.sortOrder === '' ? null : Number(form.sortOrder),
 		// 등록에는 비교할 이전 값이 없다
-		updatedAt: formMode.value === 'create' ? null : form.updatedAt,
+		updatedAt: creating ? null : form.updatedAt,
 	};
 
 	try {
-		if (formMode.value === 'create') {
+		if (creating) {
 			await createAdminCategory(request);
 		} else {
 			await updateAdminCategory(editingId.value, request);
 		}
 
-		const done = formMode.value === 'create' ? '카테고리를 등록했습니다.' : '카테고리를 수정했습니다.';
-
-		formOpen.value = false;
+		// 목록은 실제 저장 결과를 읽고, 닫기와 완료 안내는 저장한 팝업에만 적용한다.
+		const closedOwnForm = ownsForm();
+		if (closedOwnForm) {
+			formOpen.value = false;
+		}
 		await loadCategories({ ...applied.value });
 
-		// 팝업이 닫히는 것은 성공 신호가 아니다 — 취소해도 닫힌다
-		notifySuccess(done);
+		if (closedOwnForm && formVersion.value === version) {
+			notifySuccess(creating ? '카테고리를 등록했습니다.' : '카테고리를 수정했습니다.');
+		}
 	} catch (error) {
-		failWith(error.message);
+		if (ownsForm()) {
+			failWith(error.message);
+		}
 	} finally {
+		savingFormVersion.value = null;
 		saving.value = false;
 	}
 }
@@ -210,20 +225,29 @@ async function deleteEditing() {
 		return;
 	}
 
+	const version = formVersion.value;
+	const ownsForm = () => formOpen.value && formVersion.value === version;
 	saving.value = true;
 	formError.value = '';
 
 	try {
 		await deleteAdminCategory(editingId.value);
-		editDeleteConfirmOpen.value = false;
-		formOpen.value = false;
+		const closedOwnForm = ownsForm();
+		if (closedOwnForm) {
+			editDeleteConfirmOpen.value = false;
+			formOpen.value = false;
+		}
 		await loadCategories({ ...applied.value });
 
-		notifySuccess('카테고리를 삭제했습니다.');
+		if (closedOwnForm && formVersion.value === version) {
+			notifySuccess('카테고리를 삭제했습니다.');
+		}
 	} catch (error) {
 		// 확인창을 닫아 수정 팝업의 오류 자리에서 이유를 보여준다
-		editDeleteConfirmOpen.value = false;
-		failWith(error.message);
+		if (ownsForm()) {
+			editDeleteConfirmOpen.value = false;
+			failWith(error.message);
+		}
 	} finally {
 		saving.value = false;
 	}
@@ -235,6 +259,9 @@ function nextSortOrder() {
 }
 
 onMounted(search);
+onScopeDispose(() => {
+	formVersion.value += 1;
+});
 </script>
 
 <template>
@@ -289,6 +316,15 @@ onMounted(search);
 			@row-click="openEditForm"
 			@retry="search"
 		>
+			<template #cell-name="{ row }">
+				<button
+					class="admin-category__edit-button"
+					type="button"
+					:aria-label="`${row.name} 수정`"
+					@click.stop="openEditForm(row)"
+				>{{ row.name }}</button>
+			</template>
+
 			<!-- 글 수는 관리자 전용 API 에서 내려올 값 -->
 			<template #cell-postCount="{ value }">
 				<span v-if="value === null" class="admin-category__pending">연결 전</span>
@@ -331,7 +367,7 @@ onMounted(search);
 					:disabled="saving"
 					@click="saveCategory"
 				>
-					{{ saving ? '저장 중…' : '저장' }}
+					{{ savingThisForm ? '저장 중…' : '저장' }}
 				</button>
 				<button class="admin-button admin-button--ghost" type="button" @click="formOpen = false">
 					닫기
@@ -405,3 +441,22 @@ onMounted(search);
 		</BaseModal>
 	</div>
 </template>
+
+<style scoped>
+.admin-category__edit-button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+
+.admin-category__edit-button:focus-visible {
+	outline: 2px solid var(--admin-accent);
+	outline-offset: 2px;
+}
+</style>

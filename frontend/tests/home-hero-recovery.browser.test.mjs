@@ -86,6 +86,44 @@ async function retry() {
 	await region().getByRole('button', { name: '소개 다시 시도', exact: true }).click(); return delivered;
 }
 
+for (const [width, avatarWidth, gap] of [[1280, 96, 20], [390, 72, 14]]) {
+	for (const hasAvatar of [false, true]) {
+		test(`${width}: profile uses available width when loaded (avatar=${hasAvatar})`, async context => {
+			await open(width);
+			await finish(await take('hero'), hero());
+			const shell = region().locator('.home-hero__profile');
+			await shell.locator('.home-skeleton--avatar').waitFor();
+			const measure = () => shell.evaluate(element => {
+				const frame = element.getBoundingClientRect();
+				const text = element.lastElementChild.getBoundingClientRect();
+				const first = element.firstElementChild.getBoundingClientRect();
+				return {
+					busy: element.getAttribute('aria-busy'), frameWidth: frame.width,
+					firstWidth: first.width, textWidth: text.width, textOffset: text.left - frame.left,
+				};
+			});
+			const pending = await measure();
+			assert.equal(pending.busy, 'true');
+			assert.equal(pending.firstWidth, avatarWidth);
+			assert.equal(pending.textOffset, avatarWidth + gap);
+			assert.equal(pending.textWidth + pending.textOffset, pending.frameWidth);
+
+			await finish(await take('profile'), { ...profile, avatarImageUrl: hasAvatar ? profile.avatarImageUrl : '' });
+			await shell.getByText(profile.intro, { exact: true }).waitFor();
+			await page.evaluate(() => document.fonts.ready);
+			const loaded = await measure();
+			context.diagnostic(JSON.stringify({ width, hasAvatar, pending, loaded }));
+			assert.equal(loaded.busy, 'false');
+			assert.equal(await shell.locator('.home-hero__avatar').count(), hasAvatar ? 1 : 0);
+			if (hasAvatar) {
+				assert.equal(loaded.firstWidth, avatarWidth);
+			}
+			assert.equal(loaded.textOffset, hasAvatar ? avatarWidth + gap : 0);
+			assert.equal(loaded.textWidth + loaded.textOffset, loaded.frameWidth);
+		});
+	}
+}
+
 for (const width of [1280, 390]) {
 	test(`${width}: cold503 exposes a retry while profile stays independently pending`, async context => {
 		await open(width); await finish(await take('hero'), null, 503);
