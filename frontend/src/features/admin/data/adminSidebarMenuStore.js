@@ -1,39 +1,63 @@
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 
 import { getAdminSidebarMenus } from '../api/adminApi';
+import { useAdminAuth } from './adminAuthStore';
 import { getVisibleAdminMenus } from './adminMenus';
 
-// 사이드바와 화면 제목 줄(어느 메뉴 아래인지 표시)이 같은 목록을 쓴다.
-// 모듈 수준에 두어 한 번만 불러서 나눠 쓴다
+// 사이드바와 화면 제목 줄은 현재 관리자 세션의 조회 결과를 공유한다.
+const { admin } = useAdminAuth();
 const menus = ref([]);
-let loadPromise = null;
+const hasError = ref(false);
+const isLoading = ref(false);
+let menuSession = null;
+let requestVersion = 0;
 
 export function useAdminSidebarMenus() {
-	if (!loadPromise) {
-		loadPromise = load();
+	watch(admin, syncMenuSession, { immediate: true, flush: 'sync' });
+
+	return { menus, hasError, isLoading, retry };
+}
+
+function syncMenuSession(session) {
+	if (session === menuSession) {
+		return;
 	}
-
-	return { menus };
+	menuSession = session;
+	menus.value = [];
+	hasError.value = false;
+	isLoading.value = false;
+	if (session) {
+		reloadAdminSidebarMenus();
+	}
 }
 
-/**
- * 메뉴를 고치면 사이드바도 달라진다.
- * 캐시를 버리고 다시 읽는다 (새로고침 없이 반영되도록).
- */
-export function reloadAdminSidebarMenus() {
-	loadPromise = load();
-	return loadPromise;
+function retry() {
+	if (hasError.value && !isLoading.value) {
+		return reloadAdminSidebarMenus();
+	}
 }
 
-function load() {
-	return getAdminSidebarMenus()
-		.then((loaded) => {
-			menus.value = getVisibleAdminMenus(loaded);
-		})
-		.catch((error) => {
-			menus.value = [];
-			console.warn(error);
-		});
+// 저장 직후에는 진행 중인 조회가 있어도 변경된 목록을 새로 읽어야 한다.
+export async function reloadAdminSidebarMenus() {
+	const session = admin.value;
+	if (!session) {
+		return;
+	}
+	const version = ++requestVersion;
+	isLoading.value = true;
+	let nextMenus = [];
+	let failed = false;
+	try {
+		nextMenus = getVisibleAdminMenus(await getAdminSidebarMenus());
+	} catch (error) {
+		failed = true;
+		console.warn(error);
+	}
+	if (session === admin.value && version === requestVersion) {
+		menus.value = nextMenus;
+		hasError.value = failed;
+		isLoading.value = false;
+	}
 }
 
 /** 현재 경로가 속한 그룹의 이름. 못 찾으면 빈 문자열 */

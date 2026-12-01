@@ -8,7 +8,7 @@ import { signOutAdmin, useAdminAuth } from '../data/adminAuthStore';
 
 const route = useRoute();
 const router = useRouter();
-const { menus } = useAdminSidebarMenus();
+const { menus, hasError, isLoading, retry } = useAdminSidebarMenus();
 const { admin } = useAdminAuth();
 
 const signingOut = ref(false);
@@ -47,6 +47,12 @@ function isGroup(menu) {
 		</RouterLink>
 
 		<nav class="admin-sidebar__nav">
+			<div v-if="hasError" class="admin-sidebar__section">
+				<p class="admin-sidebar__group" role="alert">관리자 메뉴를 불러오지 못했습니다.</p>
+				<button class="admin-sidebar__item" type="button" :disabled="isLoading" @click="retry">
+					{{ isLoading ? '다시 시도 중…' : '다시 시도' }}
+				</button>
+			</div>
 			<template v-for="menu in menus" :key="menu.id">
 				<section v-if="isGroup(menu)" class="admin-sidebar__section">
 					<span class="admin-sidebar__group">{{ menu.menuName }}</span>

@@ -129,21 +129,41 @@ test('기록이 없으면 빈 상태를 말하고, 실패하면 다시 시도할
 	await openViews('아무도 안 본 글');
 	await dialog().getByText('아직 이 글의 조회 기록이 없습니다.').waitFor();
 	assert.match(await dialog().locator('.admin-post-views__since').innerText(), /아직 블로그 전체에 조회 기록이 없습니다/);
+	await dialog().getByRole('button', { name: '전체 0', exact: true }).waitFor();
+	assert.deepEqual(await dialog().locator('.admin-post-views__figure dt + dd').allTextContents(), ['0', '0건']);
 	await dialog().getByRole('button', { name: '닫기' }).click();
 	await dialog().waitFor({ state: 'detached' });
 
+	const retry = deferred();
 	let failed = false;
-	viewsHandler = (route, postId, query) => {
+	viewsHandler = async (route, postId, query) => {
 		if (!failed) {
 			failed = true;
 			return route.fulfill({ status: 500, json: { success: false, message: '조회 기록을 불러오지 못했습니다.' } });
 		}
+		await retry.promise;
 		return ok(route, fullResult(query));
 	};
 	await openViews('조회 기록 검증 글');
 	await dialog().getByText('조회 기록을 불러오지 못했습니다.').waitFor();
-	await dialog().getByRole('button', { name: '다시 시도' }).click();
+	const summary = dialog().locator('.admin-post-views__summary');
+	const filters = dialog().getByRole('group', { name: '구분' }).getByRole('button');
+	assert.equal(await summary.getAttribute('aria-busy'), 'false');
+	assert.equal(await summary.locator('.ui-skeleton').count(), 0);
+	assert.deepEqual(await summary.locator('dt + dd').allTextContents(), ['확인 불가', '확인 불가']);
+	assert.deepEqual(await filters.allInnerTexts(), ['전체', '회원', '비회원', '관리자', '검색 봇']);
+	try {
+		await dialog().getByRole('button', { name: '다시 시도' }).click();
+		assert.equal(await summary.getAttribute('aria-busy'), 'true');
+		assert.equal(await summary.locator('.ui-skeleton').count(), 2);
+		assert.deepEqual(await filters.allInnerTexts(), ['전체', '회원', '비회원', '관리자', '검색 봇']);
+	} finally {
+		retry.resolve();
+	}
 	await dialog().locator('tbody tr').nth(4).waitFor();
+	assert.deepEqual(await summary.locator('dt + dd').allTextContents(), ['41', '6건']);
+	await dialog().getByRole('button', { name: '전체 6', exact: true }).waitFor();
+	assert.deepEqual(viewRequests, Array.from({ length: 3 }, () => ({ page: '0', size: '20' })));
 });
 
 test('응답 전에는 숫자 자리를 뼈대로 잡아 두고 바쁨을 알린다', async () => {
@@ -160,4 +180,19 @@ test('응답 전에는 숫자 자리를 뼈대로 잡아 두고 바쁨을 알린
 	await page.waitForFunction(() => document.querySelector('.admin-post-views__summary')?.getAttribute('aria-busy') === 'false');
 	const afterBox = await summary.boundingBox();
 	assert.ok(Math.abs(afterBox.height - before.height) <= 2, `요약 높이가 바뀌지 않아야 한다: ${before.height} → ${afterBox.height}`);
+});
+
+test('이미 조회한 글의 분류 조회가 실패해도 마지막 집계는 유지된다', async () => {
+	await openViews('조회 기록 검증 글');
+	const filter = dialog().getByRole('button', { name: '회원 2', exact: true });
+	await filter.waitFor();
+	viewsHandler = route => route.fulfill({ status: 503, json: { success: false, message: '분류 조회 실패' } });
+	await filter.click();
+	await dialog().getByText('분류 조회 실패').waitFor();
+	const summary = dialog().locator('.admin-post-views__summary');
+	assert.equal(await summary.getAttribute('aria-busy'), 'false');
+	assert.equal(await summary.locator('.ui-skeleton').count(), 0);
+	assert.deepEqual(await summary.locator('dt + dd').allTextContents(), ['41', '6건']);
+	assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+	assert.deepEqual(viewRequests, [{ page: '0', size: '20' }, { viewer: 'MEMBER', page: '0', size: '20' }]);
 });
