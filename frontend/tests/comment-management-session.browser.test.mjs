@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { EventEmitter, once } from 'node:events';
 import { after, afterEach, before, beforeEach, test } from 'node:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,8 +12,10 @@ import { chromium } from 'playwright';
 const memberA = { id: 7, nickname: '검사 회원 A', role: 'ROLE_USER' };
 const memberB = { id: 8, nickname: '검사 회원 B', role: 'ROLE_USER' };
 const oldError = '이전 회원의 댓글 관리 오류';
+const TIMEOUT_MS = 5000;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
 let server, browser, page, cacheDir, origin, member, reads, writes, errors, logoutFails;
+let writeEvents;
 const traces = [];
 const row = id => page.locator(`#comment-${id}`);
 const marker = (id, postId = 1) => `글${postId} 회원${member?.id ?? 'anon'} 댓글${id}`;
@@ -32,7 +35,8 @@ before(async () => {
 after(async () => { await browser?.close(); await server?.close(); await rm(cacheDir, { recursive: true, force: true }); });
 beforeEach(async () => {
 	member = { ...memberA }; reads = []; writes = []; errors = []; logoutFails = false;
-	page = await browser.newPage({ serviceWorkers: 'block' }); page.setDefaultTimeout(5000);
+	writeEvents = new EventEmitter();
+	page = await browser.newPage({ serviceWorkers: 'block' }); page.setDefaultTimeout(TIMEOUT_MS);
 	page.on('pageerror', error => errors.push(error.message));
 	await page.route('**/*', route => {
 		const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -61,8 +65,10 @@ beforeEach(async () => {
 		}
 		const mutation = /^\/api\/v1\/blog\/comments\/(\d+)$/.exec(path);
 		if (mutation && ['PUT', 'DELETE'].includes(request.method())) {
-			writes.push({ route, memberId: member?.id ?? null, id: Number(mutation[1]), method: request.method(),
-				body: request.postData() ? request.postDataJSON() : null });
+			const entry = { route, memberId: member?.id ?? null, id: Number(mutation[1]), method: request.method(),
+				body: request.postData() ? request.postDataJSON() : null };
+			writes.push(entry);
+			writeEvents.emit('recorded', entry);
 			return;
 		}
 		if (path.endsWith('/categories') || path.endsWith('/related')) { return ok(route, []); }
@@ -115,9 +121,15 @@ async function deletion(id) {
 	return row(id).getByRole('button', { name: /^(지우기|지우는 중…)$/ });
 }
 async function send(button) {
-	const request = page.waitForRequest(request => /\/blog\/comments\/\d+$/.test(new URL(request.url()).pathname)
-		&& ['PUT', 'DELETE'].includes(request.method()));
-	await button.click(); await request; return writes.at(-1);
+	// 요청 이벤트가 먼저 와도 나중에 응답시킬 바로 그 route가 기록될 때까지 기다린다.
+	const [request, [entry]] = await Promise.all([
+		page.waitForRequest(request => /\/blog\/comments\/\d+$/.test(new URL(request.url()).pathname)
+			&& ['PUT', 'DELETE'].includes(request.method())),
+		once(writeEvents, 'recorded', { signal: AbortSignal.timeout(TIMEOUT_MS) }),
+		button.click(),
+	]);
+	assert.equal(entry.route.request(), request);
+	return entry;
 }
 async function release(entry, fails = false, message = oldError) {
 	const response = page.waitForResponse(response => response.request() === entry.route.request());
