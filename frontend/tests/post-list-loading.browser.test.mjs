@@ -97,6 +97,122 @@ async function finish(route, data, status = 200) {
 	await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+async function openPaginatedList(width = 1280) {
+	await page.setViewportSize({ width, height: 900 });
+	const initial = holdNextList('');
+	await page.goto(server.resolvedUrls.local[0] + 'posts');
+	await finish(await initial, pageResults(1));
+	const pager = list().getByRole('navigation', { name: '페이지' });
+	const second = pager.getByRole('link', { name: '2', exact: true });
+	for (let tabs = 0; tabs < 50 && !await hasFocus(second); tabs++) {
+		await page.keyboard.press('Tab');
+	}
+	assert.ok(await hasFocus(second));
+	return pager;
+}
+
+function pageResults(number) {
+	return {
+		items: Array.from({ length: 12 }, (_, index) => post(number * 100 + index, `${number}쪽 글 ${index + 1}`)),
+		totalElements: 36, totalPages: 3,
+	};
+}
+
+function hasFocus(locator) {
+	return locator.evaluate(element => element === document.activeElement);
+}
+
+async function requestPage(number) {
+	const pending = holdNextList('');
+	await page.keyboard.press('Enter');
+	const route = await pending;
+	assert.equal(route.request().method(), 'GET');
+	assert.equal(new URL(route.request().url()).searchParams.get('page'), String(number - 1));
+	return route;
+}
+
+for (const width of [390, 1280]) {
+	test(`${width}px keyboard pagination puts the first new post next in the tab order`, async () => {
+		const pager = await openPaginatedList(width);
+		await finish(await requestPage(2), pageResults(2));
+		assert.equal(new URL(page.url()).search, '?page=2');
+		assert.deepEqual(await pager.locator('[aria-current="page"]').allTextContents(), ['2']);
+		const landedInResults = await hasFocus(list().locator(':scope > .post-grid'));
+		await page.keyboard.press('Tab');
+		const first = list().getByRole('link').filter({ has: page.getByRole('heading', { name: '2쪽 글 1', exact: true }) });
+		assert.ok(await hasFocus(first), '다음 Tab으로 2쪽 첫 글에 도달한다');
+		assert.equal(await first.getAttribute('href'), '/posts/200');
+		assert.ok(landedInResults);
+		assert.deepEqual(listRequests, ['', '']);
+	});
+}
+
+test('a delayed page keeps focus on the next pager link when the reader tabs away', async () => {
+	const pager = await openPaginatedList();
+	const second = await requestPage(2);
+	await page.keyboard.press('Tab');
+	const third = pager.getByRole('link', { name: '3', exact: true });
+	assert.ok(await hasFocus(third));
+	await finish(second, pageResults(2));
+	await list().getByRole('heading', { name: '2쪽 글 1', exact: true }).waitFor();
+	assert.ok(await hasFocus(third));
+});
+
+test('the earlier page response cannot take focus after another keyboard page change', async () => {
+	const pager = await openPaginatedList();
+	const second = await requestPage(2);
+	await page.keyboard.press('Tab');
+	assert.ok(await hasFocus(pager.getByRole('link', { name: '3', exact: true })));
+	await finish(await requestPage(3), pageResults(3));
+	await page.keyboard.press('Tab');
+	const first = list().getByRole('link').filter({ has: page.getByRole('heading', { name: '3쪽 글 1', exact: true }) });
+	await finish(second, pageResults(2));
+	assert.equal(new URL(page.url()).search, '?page=3');
+	assert.deepEqual(await pager.locator('[aria-current="page"]').allTextContents(), ['3']);
+	assert.ok(await hasFocus(first));
+});
+
+test('a failed keyboard page change keeps the retry action reachable', async () => {
+	await openPaginatedList();
+	await finish(await requestPage(2), null, 503);
+	await list().getByRole('alert').waitFor();
+	assert.equal(await list().locator('.post-card').count(), 0);
+	const retry = list().getByRole('button', { name: '다시 시도' });
+	await retry.waitFor();
+	if (!await hasFocus(retry)) {
+		await page.keyboard.press('Shift+Tab');
+	}
+	assert.ok(await hasFocus(retry));
+	await finish(await requestPage(2), pageResults(2));
+	assert.ok(await hasFocus(list().getByRole('heading', { name: '전체 글', exact: true })));
+});
+
+test('pointer navigation and history keep native focus, and a cached keyboard page focuses its visible results once', async () => {
+	const pager = await openPaginatedList();
+	const second = pager.getByRole('link', { name: '2', exact: true });
+	const firstPage = pager.getByRole('link', { name: '1', exact: true });
+	const pointerRequest = holdNextList('');
+	await second.click();
+	await finish(await pointerRequest, pageResults(2));
+	assert.ok(await hasFocus(second));
+	const backRequest = holdNextList('');
+	await page.goBack();
+	await finish(await backRequest, pageResults(1));
+	assert.equal(new URL(page.url()).search, '');
+	assert.equal(await firstPage.getAttribute('aria-current'), 'page');
+
+	await second.focus();
+	const refresh = await requestPage(2);
+	const results = list().getByRole('region', { name: '2쪽 글 목록' });
+	assert.ok(await hasFocus(results));
+	await page.keyboard.press('Tab');
+	const first = results.getByRole('link').first();
+	assert.equal(await first.getAttribute('href'), '/posts/200');
+	assert.ok(await hasFocus(first));
+	await finish(refresh, pageResults(2));
+	assert.ok(await hasFocus(first));
+});
+
 async function expectEmpty(keyword) {
 	await list().getByText(`‘${keyword}’ 검색 결과가 없습니다.`, { exact: true }).waitFor();
 	assert.equal(await list().getAttribute('aria-busy'), 'false');
