@@ -406,6 +406,28 @@ elif command == "systemctl":
         self.assertIn(str(self.release / "rollback/frontend/index.html"), last_check)
         self.assertNotIn("--revision", last_check)
 
+    def check_unverifiable_snapshot(self, marker):
+        (self.web / "deployment.json").write_text(marker)
+        result = self.run_deployment(FAIL_CHECK="1")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("old", (self.app / "backend/app.jar").read_text())
+        self.assertEqual("old frontend", (self.web / "index.html").read_text())
+        self.assertEqual(marker, (self.web / "deployment.json").read_text())
+        self.assertEqual("ROLLBACK_FAILED", (self.release / "status").read_text().strip())
+        self.assertIn("snapshot revision", result.stderr)
+        last_check = json.loads(self.check_log.read_text().splitlines()[-1])
+        self.assertIn(str(self.release / "rollback/frontend/index.html"), last_check)
+        self.assertNotIn("--revision", last_check)
+
+    def test_recovery_with_unreadable_json_keeps_files_but_cannot_verify_revision(self):
+        self.check_unverifiable_snapshot("{")
+
+    def test_recovery_with_non_string_revision_requires_attention(self):
+        self.check_unverifiable_snapshot('{"revision": null}')
+
+    def test_recovery_with_empty_revision_requires_attention(self):
+        self.check_unverifiable_snapshot('{"revision": "  "}')
+
     def test_failed_precheck_stops_before_backup_or_mutation(self):
         result = self.run_deployment(FAIL_PRECHECK="1")
         self.assertNotEqual(0, result.returncode)

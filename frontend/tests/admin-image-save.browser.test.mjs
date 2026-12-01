@@ -53,7 +53,7 @@ beforeEach(async () => {
 			if (method === 'POST') {
 				const body = route.request().postDataJSON(); writes.push({ path, body }); post = { ...post, ...body }; return ok(route, 9001);
 			}
-			return ok(route, { items: [], totalElements: 0 });
+			return ok(route, { items: [post], totalElements: 1, totalPages: 1 });
 		}
 		return ok(route);
 	});
@@ -232,4 +232,160 @@ test('an upload response without a URL is a failure, not a completed image', asy
 	await page.getByRole('status').filter({ hasText: '업로드에 실패한 이미지' }).waitFor();
 	assert.equal(await saveButton().isDisabled(), true);
 	assert.equal(writes.length, 0);
+});
+
+async function observeUploadBodies() {
+	await page.addInitScript(() => {
+		const fetch = window.fetch.bind(window);
+		window.handledImageResponses = 0;
+		window.fetch = async (...args) => {
+			const response = await fetch(...args);
+			if (new URL(response.url).pathname === '/api/v1/admin/blog/images') {
+				const read = response.json.bind(response);
+				response.json = async () => {
+					const json = await read();
+					requestAnimationFrame(() => requestAnimationFrame(() => { window.handledImageResponses++; }));
+					return json;
+				};
+			}
+			return response;
+		};
+	});
+}
+
+async function waitForUploadBody(count = 1) {
+	await page.waitForFunction(expected => window.handledImageResponses === expected, count);
+}
+
+async function undoImage() {
+	const body = page.locator('[contenteditable=true]').first();
+	const image = page.locator('.block-editor__image');
+	let steps = 0;
+	while (steps < 4 && await image.count()) {
+		await body.focus();
+		await page.keyboard.press('Control+z');
+		steps++;
+	}
+	await image.waitFor({ state: 'detached' });
+	assert.ok(steps > 0);
+	return async () => {
+		for (let step = 0; step < steps; step++) {
+			await body.focus();
+			await page.keyboard.press('Control+Shift+z');
+		}
+		await image.waitFor();
+	};
+}
+
+test('one undo during upload retains the image request and keeps saving blocked', async (t) => {
+	await observeUploadBodies();
+	await page.goto(url('9001'));
+	await beginUpload('body');
+	await page.waitForFunction(() => JSON.parse(localStorage.getItem('admin:post-draft:9001'))?.form?.content.includes('1x1'));
+	await page.locator('[contenteditable=true]').first().focus();
+	await page.keyboard.press('Control+z');
+	const state = { blocks: await page.locator('.block-editor__image').count(),
+		pending: await page.locator('.block-editor__image-status').isVisible(),
+		saveEnabled: await saveButton().isEnabled(), publishEnabled: await publishButton().isEnabled(),
+		uploads: uploaded.length, writes: writes.length };
+	t.diagnostic(JSON.stringify(state));
+	assert.deepEqual(state, { blocks: 1, pending: true, saveEnabled: false, publishEnabled: false, uploads: 1, writes: 0 });
+	await ok(uploaded[0], { url: imageUrl, originalName: 'photo.png' });
+	await waitForUploadBody();
+	await page.locator('.block-editor__image-preview').waitFor();
+	assert.equal(await saveButton().isEnabled(), true);
+	await saveButton().click();
+	await page.waitForURL('**/admin/posts');
+	assert.equal(writes.length, 1);
+	assert.match(writes[0].body.content, /!\[photo\]\(\/saved-photo\.png(?: |\))/);
+	assert.equal(writes[0].body.thumbnailImageUrl, imageUrl);
+	t.diagnostic(JSON.stringify({ uploadCount: uploaded.length, putBody: writes[0].body }));
+});
+
+test('redo restores the successful upload received while its image block was absent', async () => {
+	await observeUploadBodies();
+	await page.goto(url('9001'));
+	await beginUpload('body');
+	const redo = await undoImage();
+	assert.equal(await saveButton().isEnabled(), true);
+	await ok(uploaded[0], { url: imageUrl, originalName: 'photo.png' });
+	await waitForUploadBody();
+	assert.equal(await page.locator('.block-editor__image').count(), 0);
+	await redo();
+	assert.equal(await saveButton().isEnabled(), true);
+	assert.equal(await publishButton().isEnabled(), true);
+	await saveButton().click();
+	await page.waitForURL('**/admin/posts');
+	assert.equal(uploaded.length, 1);
+	assert.equal(writes.length, 1);
+	assert.match(writes[0].body.content, /!\[photo\]\(\/saved-photo\.png(?: |\))/);
+	assert.equal(writes[0].body.thumbnailImageUrl, imageUrl);
+});
+
+test('redo restores a failed upload as retryable and blocks saving until a new upload succeeds', async () => {
+	await observeUploadBodies();
+	await page.goto(url('9001'));
+	await beginUpload('body');
+	const redo = await undoImage();
+	await uploaded[0].fulfill({ status: 503, json: { success: false, message: '이전 이미지 업로드 실패' } });
+	await waitForUploadBody();
+	assert.equal(await saveButton().isEnabled(), true);
+	await redo();
+	assert.equal(await saveButton().isDisabled(), true);
+	assert.equal(await publishButton().isDisabled(), true);
+	assert.equal(await page.locator('.block-editor__image-preview').count(), 0);
+	const chooser = page.waitForEvent('filechooser');
+	await page.getByRole('button', { name: '다시 고르기', exact: true }).click();
+	await (await chooser).setFiles({ ...file, name: 'retry.png' });
+	await waitForUpload(2);
+	await ok(uploaded[1], { url: '/retry-photo.png', originalName: 'retry.png' });
+	await waitForUploadBody(2);
+	assert.equal(await saveButton().isEnabled(), true);
+	assert.equal(writes.length, 0);
+	await saveButton().click();
+	await page.waitForURL('**/admin/posts');
+	assert.equal(writes.length, 1);
+	assert.match(writes[0].body.content, /!\[retry\]\(\/retry-photo\.png(?: |\))/);
+	assert.equal(writes[0].body.thumbnailImageUrl, '/retry-photo.png');
+});
+
+test('an image left undone does not enter the post after its upload completes', async () => {
+	await observeUploadBodies();
+	await page.goto(url('9001'));
+	await beginUpload('body');
+	await undoImage();
+	await ok(uploaded[0], { url: imageUrl, originalName: 'photo.png' });
+	await waitForUploadBody();
+	assert.equal(await page.locator('.block-editor__image').count(), 0);
+	assert.equal(await saveButton().isEnabled(), true);
+	await saveButton().click();
+	await page.waitForURL('**/admin/posts');
+	assert.equal(uploaded.length, 1);
+	assert.equal(writes.length, 1);
+	assert.equal(writes[0].body.content, '기존 본문');
+	assert.equal(writes[0].body.thumbnailImageUrl, null);
+});
+
+test('an old upload failure after reopening does not complete or block the current image', async () => {
+	await observeUploadBodies();
+	await page.goto(url('9001'));
+	await beginUpload('body');
+	await page.getByRole('link', { name: '목록', exact: true }).click();
+	await page.waitForURL('**/admin/posts');
+	await page.getByRole('row').filter({ hasText: post.title }).click();
+	await page.waitForURL('**/admin/posts/9001');
+	await page.getByRole('dialog', { name: '작성 중이던 내용이 있습니다', exact: true })
+		.getByRole('button', { name: '버리기', exact: true }).click();
+	await beginUpload('body');
+	await uploaded[0].fulfill({ status: 503, json: { success: false, message: '이전 편집기 업로드 실패' } });
+	await waitForUploadBody();
+	assert.equal(await saveButton().isDisabled(), true);
+	assert.equal(await page.locator('.block-editor__image-error').count(), 0);
+	assert.equal(await page.getByRole('status').filter({ hasText: '이미지 1개' }).isVisible(), true);
+	await ok(uploaded[1], { url: '/current-photo.png', originalName: 'current.png' });
+	await waitForUploadBody(2);
+	await saveButton().click();
+	await page.waitForURL('**/admin/posts');
+	assert.equal(writes.length, 1);
+	assert.match(writes[0].body.content, /!\[current\]\(\/current-photo\.png(?: |\))/);
 });

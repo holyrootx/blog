@@ -5,6 +5,25 @@ import { toInline, toPostBody } from '../src/shared/post/postContentMapper.js';
 
 const types = tokens => tokens.map(token => `${token.type}:${token.text}`);
 
+test('공개 본문은 기존 균형 대괄호와 새 이스케이프 캡션을 같은 이미지로 읽는다', () => {
+	const formatted = [
+		'![사진 [최종]](/photo.png "60% center 1600x1200")',
+		String.raw`![사진 \[최종\]](/photo.png "60% center 1600x1200")`,
+	];
+	for (const source of formatted) {
+		assert.deepEqual(toPostBody(source), [{ type: 'image', alt: '사진 [최종]', src: '/photo.png',
+			width: 60, align: 'center', naturalWidth: 1600, naturalHeight: 1200 }]);
+	}
+});
+
+test('공개 본문 섞인 이미지·다중 이미지·코드·허용되지 않는 URL의 기존 경계를 유지한다', () => {
+	assert.deepEqual(toPostBody('앞 문장 ![한 장](/a.png)').map(block => block.type), ['paragraph']);
+	assert.deepEqual(toPostBody('![한 장](/a.png) ![다른 장](/b.png)').map(block => block.type), ['paragraph']);
+	assert.deepEqual(toPostBody('```\n![사진 [최종]](/photo.png)\n```').map(block => block.type), ['code']);
+	assert.deepEqual(toPostBody('<img alt="예" src="/html.png">').map(block => block.type), ['paragraph']);
+	assert.deepEqual(toPostBody('![사진 [최종]](data:image/png;base64,AA==)'), []);
+});
+
 test('인라인: 굵게·기울임·취소선·밑줄·코드·링크를 토큰으로 나눈다', () => {
 	assert.deepEqual(
 		types(toInline('a **b** *c* ~~d~~ <u>e</u> `f` [g](https://example.com)')),

@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { chromium } from 'playwright';
 
-let server, browser, page, groups, codes, requests, errors, failNextCodeUpdate;
+let server, browser, page, groups, codes, requests, errors, failNextCodeUpdate, nextWrite;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
 const fail = (route, status, code, message) => route.fulfill({ status, json: { success: false, code, message } });
 const stamp = '2026-10-09T10:00:00';
@@ -32,7 +32,7 @@ beforeEach(async () => {
 		MEMBER_STATUS: [code('ACTIVE', '활동', 1, true), code('WITHDRAWN', '탈퇴', 3, true)],
 		MEMBER_STATUS_REASON: [code('SIGNUP', '가입', 1, true)],
 	};
-	requests = []; errors = []; failNextCodeUpdate = false;
+	requests = []; errors = []; failNextCodeUpdate = false; nextWrite = null;
 	page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
 	page.setDefaultTimeout(5000);
 	page.on('pageerror', error => errors.push(error.message));
@@ -53,6 +53,15 @@ beforeEach(async () => {
 			const body = method === 'GET' ? null : request.postDataJSON();
 			requests.push({ method, path: path.slice(base.length) || '/', query: Object.fromEntries(url.searchParams), body });
 			const [, groupCode, part, codeValue] = path.slice(base.length).split('/');
+			if (method !== 'GET' && nextWrite) {
+				const { arrival, result } = nextWrite;
+				nextWrite = null;
+				arrival.resolve(route);
+				const status = await result.promise;
+				if (status !== 200) {
+					return fail(route, status, 'TEST_UNAVAILABLE', '이전 저장에 실패했습니다.');
+				}
+			}
 
 			if (!groupCode && method === 'GET') {
 				const keyword = (url.searchParams.get('keyword') ?? '').toLowerCase();
@@ -106,6 +115,39 @@ afterEach(async () => { await page?.close(); assert.deepEqual(errors, []); });
 
 const open = path => page.goto(`${server.resolvedUrls.local[0]}${path}`);
 const codesOf = () => codeRows().evaluateAll(rows => rows.map(row => row.textContent.replace(/\s+/g, ' ').trim()));
+const save = modal => modal.getByRole('button', { name: '저장', exact: true });
+const groupA = '테스트 그룹 A';
+const groupB = '테스트 그룹 B';
+
+async function openGroupPair() {
+	groups.push(group('GROUP_A', groupA), group('GROUP_B', groupB));
+	codes.GROUP_A = [];
+	codes.GROUP_B = [];
+	await open('admin/codes');
+	await groupRow(groupA).click();
+	await rightTitle().filter({ hasText: groupA }).waitFor();
+}
+
+async function holdSave(modal) {
+	const arrival = Promise.withResolvers();
+	const result = Promise.withResolvers();
+	nextWrite = { arrival, result };
+	await save(modal).click();
+	return { route: await arrival.promise, release: result.resolve };
+}
+
+async function closeForm(modal) {
+	await modal.getByRole('button', { name: '닫기', exact: true }).last().click();
+	await modal.waitFor({ state: 'detached' });
+}
+
+async function newCode(value, name) {
+	await page.getByRole('button', { name: '+ 코드 추가', exact: true }).click();
+	const modal = dialog('코드 추가');
+	await modal.getByRole('textbox', { name: '코드', exact: true }).fill(value);
+	await modal.getByRole('textbox', { name: '이름', exact: true }).fill(name);
+	return modal;
+}
 
 test('the first group opens on the right and picking another group shows its codes', async () => {
 	await open('admin/codes');
@@ -160,6 +202,81 @@ test('a new group is created and opened, then codes can be added to it', async (
 		{ method: 'POST', path: '/BANK/codes', query: {}, body: { code: 'KB', codeName: '국민', description: null, sortOrder: null } });
 	await groupRow('은행').filter({ hasText: '1' }).waitFor();
 });
+
+for (const status of [200, 503]) {
+	test(`an earlier group save (${status}) cannot retarget a new code form to another group`, { timeout: 15000 }, async () => {
+		await openGroupPair();
+		await page.getByRole('button', { name: '그룹 수정', exact: true }).click();
+		const a = dialog('그룹 수정');
+		await a.getByRole('textbox', { name: '이름', exact: true }).fill('테스트 수정된 A');
+		const pending = await holdSave(a);
+		assert.equal(pending.route.request().method(), 'PUT');
+		await closeForm(a);
+		await groupRow(groupB).click();
+		await rightTitle().filter({ hasText: groupB }).waitFor();
+		const b = await newCode('CODE_B', '테스트 B 초안');
+		const description = b.getByText(`${groupB} 그룹에 넣습니다. 코드 값은 만든 뒤 바꿀 수 없습니다.`, { exact: true });
+		await description.waitFor();
+		assert.equal(requests.filter(request => request.method !== 'GET').length, 1);
+		pending.release(status);
+		await save(b).and(b.locator(':enabled')).waitFor();
+		const showedOldError = await b.getByText('이전 저장에 실패했습니다.', { exact: true }).count();
+		const keptGroupLabel = await description.isVisible();
+		assert.equal(await b.getByRole('textbox', { name: '이름', exact: true }).inputValue(), '테스트 B 초안');
+		await save(b).click();
+		await b.waitFor({ state: 'detached' });
+		assert.deepEqual(requests.filter(request => request.method === 'POST').map(({ path, body }) => [path, body.code]),
+			[['/GROUP_B/codes', 'CODE_B']]);
+		assert.equal(keptGroupLabel, true);
+		assert.equal(showedOldError, 0);
+		assert.match(await rightTitle().textContent(), new RegExp(groupB));
+		assert.equal(await groupRow(groupB).getAttribute('aria-current'), 'true');
+		await codeRows().filter({ hasText: '테스트 B 초안' }).waitFor();
+		if (status === 200) {
+			await groupRow('테스트 수정된 A').waitFor();
+		}
+	});
+}
+
+for (const [status, returnToA] of [[200, false], [503, false], [503, true]]) {
+	test(`an earlier code save (${status}) keeps the new code form on ${returnToA ? 're-entered A' : 'B'}`, { timeout: 15000 }, async () => {
+		await openGroupPair();
+		const a = await newCode('CODE_A', '테스트 A 저장');
+		const pending = await holdSave(a);
+		assert.equal(pending.route.request().postDataJSON().code, 'CODE_A');
+		await closeForm(a);
+		await groupRow(groupB).click();
+		await rightTitle().filter({ hasText: groupB }).waitFor();
+		if (returnToA) {
+			await groupRow(groupA).click();
+			await rightTitle().filter({ hasText: groupA }).waitFor();
+		}
+		const name = returnToA ? groupA : groupB;
+		const target = returnToA ? 'GROUP_A' : 'GROUP_B';
+		const b = await newCode('NEXT', '테스트 다음 코드');
+		pending.release(status);
+		if (status === 200) {
+			await page.waitForFunction(() => {
+				const modal = document.querySelector('[role="dialog"]');
+				return !modal || [...modal.querySelectorAll('button')].some(
+					button => button.textContent.trim() === '저장' && !button.disabled);
+			});
+			assert.equal(await b.isVisible(), true);
+		}
+		await save(b).and(b.locator(':enabled')).waitFor();
+		assert.equal(await b.locator('.admin-form-error').count(), 0);
+		assert.equal(await page.getByText('이전 저장에 실패했습니다.', { exact: true }).count(), 0);
+		assert.equal(await page.getByText('코드를 추가했습니다.', { exact: true }).count(), 0);
+		await b.getByText(`${name} 그룹에 넣습니다. 코드 값은 만든 뒤 바꿀 수 없습니다.`, { exact: true }).waitFor();
+		assert.equal(await b.getByRole('textbox', { name: '이름', exact: true }).inputValue(), '테스트 다음 코드');
+		await save(b).click();
+		await b.waitFor({ state: 'detached' });
+		await codeRows().filter({ hasText: '테스트 다음 코드' }).waitFor();
+		assert.deepEqual(requests.filter(request => request.method === 'POST').map(({ path, body }) => [path, body.code]),
+			[['/GROUP_A/codes', 'CODE_A'], [`/${target}/codes`, 'NEXT']]);
+		assert.equal(codes.GROUP_A.some(item => item.code === 'CODE_A'), status === 200);
+	});
+}
 
 test('server-managed groups cannot get new codes and their codes cannot be turned off', async () => {
 	await open('admin/codes');

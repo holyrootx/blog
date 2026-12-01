@@ -324,3 +324,57 @@ for (const width of [1280, 390]) {
 		assert.equal(await options().getByRole('button', { name: /현재 뷰라우터 추천/ }).count(), 1);
 	});
 }
+
+for (const width of [1280, 390]) {
+	test(`${width}px IME Escape keeps the search and its pending suggestion open`, async () => {
+		const harness = await holdSuggestions(width, 1);
+		await field().fill('스프링');
+		const pending = await harness.receive(0);
+		try {
+			for (const ime of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
+				const prevented = await field().evaluate((element, ime) => {
+					const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...ime });
+					element.dispatchEvent(event);
+					return event.defaultPrevented;
+				}, ime);
+				assert.equal(await dialog().isVisible(), true);
+				assert.equal(prevented, false);
+				assert.equal(await field().inputValue(), '스프링');
+				assert.equal(await field().evaluate(element => element === document.activeElement), true);
+				assert.equal(await skeleton().count(), 1);
+				assert.deepEqual(await navigation(), { path: '/', visits: [] });
+			}
+		} finally {
+			await harness.release(0, pending, 200, [suggestion(991, '스프링 추천')]);
+		}
+		assert.deepEqual(harness.keywords, ['스프링']);
+		assert.equal(await options().getByRole('button', { name: /스프링 추천/ }).count(), 1);
+	});
+
+	test(`${width}px normal Escape returns focus and invalidates a suggestion before reopening search`, async () => {
+		const harness = await holdSuggestions(width, 1);
+		await field().fill('스프링');
+		const pending = await harness.receive(0);
+		await field().press('Escape');
+		await dialog().waitFor({ state: 'hidden' });
+		const trigger = page.locator('#search-trigger');
+		assert.equal(await trigger.evaluate(element => element === document.activeElement), true);
+		assert.deepEqual(await navigation(), { path: '/', visits: [] });
+
+		await trigger.click();
+		assert.equal(await field().inputValue(), '');
+		await field().fill('뷰라우터');
+		await harness.release(0, pending, width === 1280 ? 200 : 503, [suggestion(991, '이전 스프링 추천')]);
+		assert.equal(await field().inputValue(), '뷰라우터');
+		assert.equal(await options().count(), 0);
+		assert.equal(await skeleton().count(), 1);
+		await field().press('ArrowDown');
+		assert.equal(await selected(), -1);
+		await field().press('Enter');
+		await page.clock.resume();
+		await settled();
+		const path = '/posts?' + new URLSearchParams({ q: '뷰라우터' });
+		assert.deepEqual(await navigation(), { path, visits: [path] });
+		assert.deepEqual(harness.keywords, ['스프링']);
+	});
+}

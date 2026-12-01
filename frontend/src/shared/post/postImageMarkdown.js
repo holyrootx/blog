@@ -35,8 +35,54 @@ export const MAX_IMAGE_WIDTH = 100;
 export const IMAGE_ALIGNS = ['left', 'center', 'right'];
 export const DEFAULT_IMAGE_ALIGN = 'left';
 
-/** 줄 전체가 이미지일 때만 블록이 된다. 문장에 섞인 이미지는 문단의 인라인 표기로 남는다 */
-export const IMAGE_LINE_PATTERN = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$/;
+const IMAGE_DESTINATION = /^\(([^)\s]+)(?:\s+"([^"]*)")?\)$/;
+const LEGACY_IMAGE_LABEL = /^!\[([^\]]*)\](?=\()/;
+
+/** 이미 저장된 균형 대괄호와 새로 이스케이프한 대체 텍스트를 읽는다. */
+export function readImageLabel(source, start = 0) {
+	if (!source.startsWith('![', start)) {
+		return null;
+	}
+
+	let depth = 0;
+	let alt = '';
+	for (let index = start + 2; index < source.length; index += 1) {
+		const char = source[index];
+		if (char === '\n') {
+			break;
+		}
+		const next = source[index + 1];
+		if (char === '\\' && next && '\\[]'.includes(next)) {
+			alt += next;
+			index += 1;
+			continue;
+		}
+		if (char === '[') {
+			depth += 1;
+		} else if (char === ']') {
+			if (depth === 0) {
+				return next === '(' ? { alt, destinationStart: index + 1 } : null;
+			}
+			depth -= 1;
+		}
+		alt += char;
+	}
+
+	// 예전 표기는 짝 없는 여는 대괄호도 첫 닫는 대괄호까지 캡션으로 읽었다.
+	const legacy = source.slice(start).match(LEGACY_IMAGE_LABEL);
+	return legacy ? { alt: legacy[1], destinationStart: start + legacy[0].length } : null;
+}
+
+/** 줄 전체가 한 이미지일 때만 블록이 된다. */
+export function parseImageLine(line) {
+	const label = readImageLabel(line);
+	const destination = label && line.slice(label.destinationStart).match(IMAGE_DESTINATION);
+	return destination ? { alt: label.alt, url: destination[1], title: destination[2] } : null;
+}
+
+export function escapeImageAlt(alt) {
+	return String(alt ?? '').replace(/[\\[\]]/g, '\\$&');
+}
 
 /** 0 은 "지정 없음"이다. 20~100 밖의 값은 범위 안으로 당긴다 */
 export function clampImageWidth(value) {

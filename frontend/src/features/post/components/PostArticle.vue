@@ -150,22 +150,42 @@ const SHARE_NOTICE_MS = 2000;
 const shareNotice = ref('');
 
 let noticeTimer = null;
+let shareGeneration = 0;
+
+function resetShareFeedback() {
+	shareGeneration += 1;
+	clearTimeout(noticeTimer);
+	noticeTimer = null;
+	shareNotice.value = '';
+}
+
+// 캐시로 글을 옮기면 같은 기사 컴포넌스를 다시 쓸 수 있다.
+watch(() => props.post.id, resetShareFeedback, { flush: 'sync' });
 
 async function share() {
-	clearTimeout(noticeTimer);
+	resetShareFeedback();
+	const generation = shareGeneration;
+	const postId = props.post.id;
+	let notice;
 
 	try {
 		// 클립보드는 https 와 localhost 에서만 열린다. 막히면 예외가 난다
 		await navigator.clipboard.writeText(window.location.href);
-		shareNotice.value = '복사했어요';
+		notice = '복사했어요';
 	} catch {
 		// 주소창의 주소를 직접 복사하면 된다. 실패를 조용히 삼키면 눌러도 아무 일이 없다.
 		// 글자 수를 성공 문구와 맞춘다 — 길이가 다르면 단추 폭이 그때만 튄다
-		shareNotice.value = '복사 안 됨';
+		notice = '복사 안 됨';
 	}
 
+	if (generation !== shareGeneration || postId !== props.post.id) {
+		return;
+	}
+
+	shareNotice.value = notice;
 	noticeTimer = setTimeout(() => {
 		shareNotice.value = '';
+		noticeTimer = null;
 	}, SHARE_NOTICE_MS);
 }
 
@@ -173,7 +193,7 @@ onBeforeUnmount(() => {
 	active = false;
 	reactionRequest = null;
 	clearReactionError();
-	clearTimeout(noticeTimer);
+	resetShareFeedback();
 });
 </script>
 
@@ -187,7 +207,7 @@ onBeforeUnmount(() => {
 				<span>조회 {{ post.views }}</span>
 			</div>
 
-			<h1 class="post-article__title">{{ post.title }}</h1>
+			<h1 class="post-article__title" tabindex="-1">{{ post.title }}</h1>
 			<p class="post-article__excerpt">{{ post.excerpt }}</p>
 
 			<div class="post-author" :aria-busy="authorLoading">

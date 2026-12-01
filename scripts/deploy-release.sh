@@ -52,12 +52,25 @@ recover() {
   fi
   sudo -n rsync -a --delete "$backup_dir/frontend/" "$web_root/" || restore_failed=1
   sudo -n systemctl restart "$service" || restore_failed=1
-  previous_revision=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "$backup_dir/frontend/deployment.json" 2>/dev/null)
-  if [[ -n "$previous_revision" ]]; then
-    check_release --revision "$previous_revision" --index-file "$backup_dir/frontend/index.html" || restore_failed=1
-  else
-    check_release --index-file "$backup_dir/frontend/index.html" || restore_failed=1
+  local marker="$backup_dir/frontend/deployment.json" previous_revision
+  local -a rollback_checks=(--index-file "$backup_dir/frontend/index.html")
+  # Only installations predating the marker can be identified by their index alone.
+  if [[ -e "$marker" || -L "$marker" ]]; then
+    if [[ -f "$marker" ]] && previous_revision=$(python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as marker:
+    revision = json.load(marker)["revision"]
+if not isinstance(revision, str) or not revision.isprintable() or revision != revision.strip():
+    sys.exit(1)
+print(revision)
+' "$marker" 2>/dev/null) && [[ -n "$previous_revision" ]]; then
+      rollback_checks+=(--revision "$previous_revision")
+    else
+      echo 'Cannot verify the snapshot revision in deployment.json.' >&2
+      restore_failed=1
+    fi
   fi
+  check_release "${rollback_checks[@]}" || restore_failed=1
   if [[ "$restore_failed" -eq 0 ]]; then
     printf 'ROLLED_BACK\n' > "$release_dir/status"
     echo 'Deployment failed; previous application files restored and smoke checks passed.' >&2
