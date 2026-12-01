@@ -225,20 +225,29 @@ async function deleteEditing() {
 		return;
 	}
 
+	const version = formVersion.value;
+	const ownsForm = () => formOpen.value && formVersion.value === version;
 	saving.value = true;
 	formError.value = '';
 
 	try {
 		await deleteAdminCategory(editingId.value);
-		editDeleteConfirmOpen.value = false;
-		formOpen.value = false;
+		const closedOwnForm = ownsForm();
+		if (closedOwnForm) {
+			editDeleteConfirmOpen.value = false;
+			formOpen.value = false;
+		}
 		await loadCategories({ ...applied.value });
 
-		notifySuccess('카테고리를 삭제했습니다.');
+		if (closedOwnForm && formVersion.value === version) {
+			notifySuccess('카테고리를 삭제했습니다.');
+		}
 	} catch (error) {
 		// 확인창을 닫아 수정 팝업의 오류 자리에서 이유를 보여준다
-		editDeleteConfirmOpen.value = false;
-		failWith(error.message);
+		if (ownsForm()) {
+			editDeleteConfirmOpen.value = false;
+			failWith(error.message);
+		}
 	} finally {
 		saving.value = false;
 	}

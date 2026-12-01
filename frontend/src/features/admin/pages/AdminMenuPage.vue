@@ -248,20 +248,29 @@ async function removeMenu() {
 		return;
 	}
 
+	const version = formVersion.value;
+	const ownsForm = () => modalOpen.value && formVersion.value === version;
 	saving.value = true;
 	formError.value = '';
 
 	try {
 		await deleteAdminMenu(selectedMenu.value.id);
-		deleteConfirmOpen.value = false;
-		modalOpen.value = false;
+		const closedOwnForm = ownsForm();
+		if (closedOwnForm) {
+			deleteConfirmOpen.value = false;
+			modalOpen.value = false;
+		}
 		await afterChange();
 
-		notifySuccess('메뉴를 삭제했습니다.');
+		if (closedOwnForm && formVersion.value === version) {
+			notifySuccess('메뉴를 삭제했습니다.');
+		}
 	} catch (error) {
 		// 확인창을 닫아 팝업의 오류 자리에서 이유를 보여준다
-		deleteConfirmOpen.value = false;
-		failWith(error.message);
+		if (ownsForm()) {
+			deleteConfirmOpen.value = false;
+			failWith(error.message);
+		}
 	} finally {
 		saving.value = false;
 	}

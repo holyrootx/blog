@@ -13,8 +13,10 @@ const nameA = '테스트 A';
 const nameB = '테스트 B';
 const failure = '테스트 저장 실패';
 const cases = [
-	{ path: 'categories', create: '카테고리 추가', edit: '카테고리 수정', label: '이름', nameField: 'name', list: 'table' },
-	{ path: 'menus', create: '메뉴 추가', edit: '그룹 수정', label: '메뉴명', nameField: 'menuName', list: '.admin-tree' },
+	{ path: 'categories', create: '카테고리 추가', edit: '카테고리 수정', label: '이름', nameField: 'name', list: 'table',
+		confirmDelete: '이 카테고리를 삭제할까요?' },
+	{ path: 'menus', create: '메뉴 추가', edit: '그룹 수정', label: '메뉴명', nameField: 'menuName', list: '.admin-tree',
+		confirmDelete: '이 그룹을 삭제할까요?' },
 ];
 let server, browser;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
@@ -59,8 +61,8 @@ async function openScreen(t, spec) {
 			return route.abort();
 		}
 		const method = request.method();
-		if ((pathname === listPath && method === 'POST') || (pathname === `${listPath}/1` && method === 'PUT')) {
-			writes.push({ method, body: request.postDataJSON() });
+		if ((pathname === listPath && method === 'POST') || (pathname === `${listPath}/1` && ['PUT', 'DELETE'].includes(method))) {
+			writes.push({ method, path: pathname, body: request.postDataJSON() });
 			assert.ok(nextWrite, 'wait for the actual route before sending a test response');
 			nextWrite.resolve(route);
 			nextWrite = null;
@@ -114,15 +116,17 @@ async function openScreen(t, spec) {
 			await this.input(dialog).fill(name);
 			return dialog;
 		},
-		async start(dialog) {
+		async start(dialog, action = '저장') {
 			const held = Promise.withResolvers();
 			nextWrite = held;
-			await saveButton(dialog).click();
+			await dialog.getByRole('button', { name: action, exact: true }).click();
 			return held.promise;
 		},
 		async accept(route) {
 			const body = route.request().postDataJSON();
-			if (route.request().method() === 'PUT') {
+			if (route.request().method() === 'DELETE') {
+				items.splice(items.indexOf(initial), 1);
+			} else if (route.request().method() === 'PUT') {
 				Object.assign(initial, body);
 			} else {
 				items.push({ ...initial, ...body, id: items.length + 1 });
@@ -234,5 +238,76 @@ for (const spec of cases) {
 		await app.page.getByText(/등록했습니다\./).waitFor();
 		assert.equal(app.writes.length, 2);
 		app.assertRefreshes(2);
+	});
+
+	for (const status of [200, 409]) {
+		test(`${spec.path}: 늦은 단건 삭제 ${status}이 다른 모달과 입력을 건드리지 않는다`, { timeout: 15000 }, async (t) => {
+			const app = await openScreen(t, spec);
+			await app.row(initialName).click();
+			const edit = app.page.getByRole('dialog', { name: spec.edit, exact: true });
+			const confirmation = app.page.getByRole('dialog', { name: spec.confirmDelete, exact: true });
+			await edit.getByRole('button', { name: '삭제', exact: true }).click();
+			const previous = await app.start(confirmation, '삭제');
+			assert.equal(await confirmation.getByRole('button', { name: '삭제 중…', exact: true }).isDisabled(), true);
+			await confirmation.getByRole('button', { name: '취소', exact: true }).click();
+			await confirmation.waitFor({ state: 'detached' });
+			await close(edit);
+			const nextDialog = await app.create(nameB);
+			assert.equal(await saveButton(nextDialog).isDisabled(), true);
+			assert.equal(app.writes.length, 1);
+
+			if (status === 200) {
+				const refresh = app.holdList();
+				await app.accept(previous);
+				const { route, visible } = await refresh;
+				await ok(route, visible);
+				await app.page.getByText(/조회조건에 맞는 .+ 없습니다\./).waitFor();
+				assert.equal(await nextDialog.isVisible(), true);
+				assert.equal(await app.page.getByText(/삭제했습니다\./).count(), 0);
+				app.assertRefreshes(1);
+			} else {
+				await rejectSave(previous, status);
+				await waitForSave(nextDialog);
+				assert.equal(await nextDialog.locator('.admin-form-error').count(), 0);
+				assert.equal(await app.page.getByText(failure, { exact: true }).count(), 0);
+				app.assertRefreshes(0);
+			}
+
+			assert.equal(await app.input(nextDialog).inputValue(), nameB);
+			const next = await app.start(nextDialog);
+			await app.accept(next);
+			await nextDialog.waitFor({ state: 'detached' });
+			await app.row(nameB).waitFor();
+			await app.page.getByText(/등록했습니다\./).waitFor();
+			assert.deepEqual(app.writes.map(({ method, path }) => [method, path]),
+				[['DELETE', `${base}/${spec.path}/1`], ['POST', `${base}/${spec.path}`]]);
+			app.assertRefreshes(status === 200 ? 2 : 1);
+		});
+	}
+
+	test(`${spec.path}: 자기 단건 삭제 409는 편집 입력을 유지하고 재시도 성공 시 닫힌다`, { timeout: 15000 }, async (t) => {
+		const app = await openScreen(t, spec);
+		await app.row(initialName).click();
+		const edit = app.page.getByRole('dialog', { name: spec.edit, exact: true });
+		const confirmation = app.page.getByRole('dialog', { name: spec.confirmDelete, exact: true });
+		const remove = edit.getByRole('button', { name: '삭제', exact: true });
+		await app.input(edit).fill(nameB);
+		await remove.click();
+		const first = await app.start(confirmation, '삭제');
+		await rejectSave(first, 409);
+		await confirmation.waitFor({ state: 'detached' });
+		await edit.locator('.admin-form-error').getByText(failure, { exact: true }).waitFor();
+		assert.equal(await app.input(edit).inputValue(), nameB);
+		app.assertRefreshes(0);
+		await remove.click();
+		const retry = await app.start(confirmation, '삭제');
+		await app.accept(retry);
+		await edit.waitFor({ state: 'detached' });
+		await confirmation.waitFor({ state: 'detached' });
+		await app.page.getByText(/삭제했습니다\./).waitFor();
+		assert.equal(await app.row(initialName).count(), 0);
+		assert.deepEqual(app.writes.map(({ method, path }) => [method, path]),
+			[['DELETE', `${base}/${spec.path}/1`], ['DELETE', `${base}/${spec.path}/1`]]);
+		app.assertRefreshes(1);
 	});
 }
