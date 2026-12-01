@@ -59,10 +59,10 @@ const codeRefs = new Map();
 const tableRefs = new Map();
 
 const {
-	uploadingIds,
-	uploadErrors,
 	resizingId,
 	isUploading,
+	uploadErrorFor,
+	restoreUploadResults,
 	pickImageFor,
 	onPaste,
 	imageFilesOf,
@@ -74,8 +74,8 @@ const {
 
 // 저장 화면도 업로드 완료와 실패 여부를 알아야 빈 이미지 주소를 저장하지 않는다.
 watch(() => ({
-	pending: uploadingIds.value.filter((id) => blocks.value.some((block) => block.id === id)).length,
-	failed: blocks.value.filter((block) => uploadErrors.value[block.id]).length,
+	pending: blocks.value.filter(isUploading).length,
+	failed: blocks.value.filter(uploadErrorFor).length,
 }), (state) => emit('upload-state', state), { immediate: true });
 const selection = useBlockSelection({
 	blocks,
@@ -272,6 +272,7 @@ function apply(entry) {
 
 	// 쌓아 둔 장면은 그대로 둔다. 되돌린 뒤 글을 고치면 기록까지 바뀌어 버린다
 	blocks.value = entry.blocks.map((block) => ({ ...block }));
+	restoreUploadResults();
 	previous = { ...entry, blocks: blocks.value.map((block) => ({ ...block })) };
 
 	closeMenu();
@@ -1397,7 +1398,7 @@ function addBlockAtEnd() {
 				:block="block"
 				:uploading="isUploading(block)"
 				:resizing="resizingId === block.id"
-				:error="uploadErrors[block.id]"
+				:error="uploadErrorFor(block)"
 				@select="selectImageBlock(block, $event)"
 				@resize-start="(side, event) => onResizeStart(block, side, event)"
 				@resize-keydown="onResizeKeydown(block, $event)"

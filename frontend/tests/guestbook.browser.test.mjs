@@ -185,6 +185,97 @@ test('pages move through the query string and the server is asked from zero', as
 	assert.equal(lastRequest('GET', /^\/api\/v1\/blog\/guestbook$/).query.page, '1');
 });
 
+test('correcting an unavailable page keeps the previous rows and draft through failure and retry', async () => {
+	const delayedCorrection = Promise.withResolvers();
+	const previousRows = Array.from({ length: 10 }, (_, index) => entry(21 - index));
+	let correctionCalls = 0;
+	listHandler = async (route, url) => {
+		const requested = Number(url.searchParams.get('page'));
+		if (requested === 0) {
+			return ok(route, pageOf(previousRows, { totalElements: 21, totalPages: 3 }));
+		}
+		if (requested === 2) {
+			return ok(route, pageOf([], { page: 2, totalElements: 11, totalPages: 2 }));
+		}
+		if (++correctionCalls === 1) {
+			await delayedCorrection.promise;
+			return fail(route, 503, 'TEST_UNAVAILABLE', '방명록 조회가 잠시 실패했습니다.');
+		}
+		return ok(route, pageOf([entry(1)], { page: 1, totalElements: 11, totalPages: 2 }));
+	};
+
+	await visit('guestbook');
+	await entryItem(21).waitFor();
+	const draft = page.locator('.comment-form__input');
+	await draft.fill('쪽 보정 중에도 남아야 할 초안');
+	const pager = page.getByRole('navigation', { name: '방명록 페이지' });
+	const rows = page.locator('.guestbook-entry');
+	try {
+		await pager.getByRole('link', { name: '3', exact: true }).click();
+		await page.waitForURL('**/guestbook?page=2');
+		assert.equal(await page.getByRole('main').getAttribute('aria-busy'), 'true');
+		assert.equal(await pager.locator('[aria-current="page"]').textContent(), '2');
+		assert.equal(await rows.count(), previousRows.length);
+		assert.equal(await page.locator('.guestbook__empty').count(), 0);
+	} finally {
+		delayedCorrection.resolve();
+	}
+
+	const retry = page.getByRole('button', { name: '다시 시도', exact: true });
+	await retry.waitFor();
+	assert.equal(await rows.count(), previousRows.length);
+	assert.equal(await entryItem(21).isVisible(), true);
+	await retry.click();
+	await entryItem(1).waitFor();
+	assert.equal(await rows.count(), 1);
+	assert.equal(await entryItem(21).count(), 0);
+	assert.equal(await pager.locator('[aria-current="page"]').textContent(), '2');
+	assert.equal(await retry.count(), 0);
+	assert.equal(await draft.inputValue(), '쪽 보정 중에도 남아야 할 초안');
+	const pageRequests = requests.filter(item => item.method === 'GET' && item.path === '/api/v1/blog/guestbook');
+	assert.deepEqual(pageRequests.map(item => item.query.page), ['0', '2', '1', '1']);
+});
+
+test('deleting the final row on a page shows loading until the preceding page arrives', async () => {
+	await page.setViewportSize({ width: 390, height: 900 });
+	const delayedCorrection = Promise.withResolvers();
+	const precedingRows = Array.from({ length: 10 }, (_, index) => entry(21 - index));
+	listHandler = async (route, url) => {
+		if (url.searchParams.get('page') === '1') {
+			const deleted = Boolean(lastRequest('DELETE', /\/guestbook\/11$/));
+			return ok(route, deleted ? pageOf([], { page: 1, totalElements: 10 })
+				: pageOf([entry(11, { mine: true })], { page: 1, totalElements: 11, totalPages: 2 }));
+		}
+		await delayedCorrection.promise;
+		return ok(route, pageOf(precedingRows));
+	};
+
+	await visit('guestbook?page=2');
+	await entryItem(11).getByRole('button', { name: '삭제', exact: true }).click();
+	try {
+		await entryItem(11).getByRole('button', { name: '지우기', exact: true }).click();
+		await page.waitForURL('**/guestbook?page=1');
+		assert.equal(await page.getByRole('main').getAttribute('aria-busy'), 'true');
+		assert.equal(await page.locator('.comments__row-skeleton').count(), 3);
+		assert.equal(await page.locator('.guestbook__empty').count(), 0);
+		assert.equal(await entryItem(11).count(), 0);
+	} finally {
+		delayedCorrection.resolve();
+	}
+	await entryItem(21).waitFor();
+	assert.equal(await page.locator('.guestbook-entry').count(), precedingRows.length);
+	assert.equal(await page.locator('.guestbook__count').textContent(), '10개');
+});
+
+test('a successful empty guestbook shows the empty message after loading ends', async () => {
+	listHandler = route => ok(route, pageOf([], { totalPages: 0 }));
+	await visit('guestbook');
+	await page.getByText('아직 남겨진 글이 없습니다. 첫 인사를 남겨 주세요.', { exact: true }).waitFor();
+	assert.equal(await page.getByRole('main').getAttribute('aria-busy'), 'false');
+	assert.equal(await page.locator('.guestbook__count').textContent(), '0개');
+	assert.equal(await page.locator('.comments__row-skeleton').count(), 0);
+});
+
 test('the page fits a phone without sideways scrolling', async () => {
 	await page.setViewportSize({ width: 360, height: 780 });
 	entries.push(entry(9, { content: '띄어쓰기없이아주길게이어지는인사말'.repeat(8) }));
@@ -226,6 +317,36 @@ test('a reply notification opens the page holding my entry and highlights it', a
 	assert.equal(lookups[0].query.entry, '11');
 	// 쪽을 주소에 적을 때 같은 쪽을 한 번 더 받지 않는다
 	assert.equal(lookups.length, 1);
+});
+
+test('a reply notification opens its entry while an initial page correction is pending', async () => {
+	const delayedCorrection = Promise.withResolvers();
+	notices = [{ id: 1, type: 'GUESTBOOK_REPLIED', actorNickname: '운영자', postId: null, postTitle: null, commentId: null,
+		guestbookEntryId: 77, preview: '와 주셔서 고마워요', createdAt: '2026-10-17T22:00:00', unread: true }];
+	listHandler = async (route, url) => {
+		if (url.searchParams.get('entry') === '77') {
+			return ok(route, pageOf([entry(77)], { page: 1, totalElements: 11, totalPages: 2 }));
+		}
+		const requested = Number(url.searchParams.get('page'));
+		if (requested === 2) {
+			return ok(route, pageOf([], { page: 2, totalElements: 11, totalPages: 2 }));
+		}
+		if (requested === 1) {
+			await delayedCorrection.promise;
+		}
+		return ok(route, pageOf([entry(1)], { page: requested, totalElements: 11, totalPages: 2 }));
+	};
+
+	await visit('guestbook?page=3');
+	try {
+		await page.waitForURL('**/guestbook?page=2');
+		await page.locator('.notification-bell__trigger').click();
+		await page.locator('button.notification-bell__item').first().click();
+		await page.waitForURL('**/guestbook?page=2#guestbook-77');
+		await page.locator('#guestbook-77.guestbook-entry--target').waitFor();
+	} finally {
+		delayedCorrection.resolve();
+	}
 });
 
 test('a notification for an entry that is gone says so instead of showing an unexplained first page', async () => {

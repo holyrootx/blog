@@ -19,6 +19,10 @@ const props = defineProps({
 		type: Number,
 		default: null,
 	},
+	categoryReady: {
+		type: Boolean,
+		required: true,
+	},
 	loading: {
 		type: Boolean,
 		default: false,
@@ -37,7 +41,7 @@ const moreQuery = computed(() => (props.categoryId ? { category: String(props.ca
 	>
 		<div class="post-related__header">
 			<h2 id="post-related-title" class="post-related__title">함께 읽으면 좋은 글</h2>
-			<RouterLink class="post-related__more" :to="{ name: 'post-list', query: moreQuery }">
+			<RouterLink v-if="categoryReady" class="post-related__more" :to="{ name: 'post-list', query: moreQuery }">
 				전체 보기 →
 			</RouterLink>
 		</div>

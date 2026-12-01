@@ -1,5 +1,5 @@
 <script setup>
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 
 import { applyDocumentMeta, summarize } from '../../../app/router/documentMeta';
@@ -82,6 +82,9 @@ const EMPTY_AUTHOR = {
 const author = computed(() => mergeDefined(EMPTY_AUTHOR, blogProfile.value));
 const notFound = ref(false);
 const postLoadError = ref(false);
+const retryAttempt = ref(null);
+const retryButton = ref(null);
+const articleMain = ref(null);
 const commentsError = ref('');
 const commentsLoaded = ref(false);
 const { member, sessionResolved } = useMemberAuth();
@@ -120,14 +123,17 @@ watch(
 	{ immediate: true },
 );
 
-function loadPostPage(postId) {
+function loadPostPage(postId, { retry = false } = {}) {
 	const requestedPostId = String(postId);
 	const requestedGeneration = ++postPageGeneration;
 	activityReady.value = false;
 
 	restart();
 	notFound.value = false;
-	postLoadError.value = false;
+	if (!retry) {
+		postLoadError.value = false;
+		retryAttempt.value = null;
+	}
 	commentsError.value = '';
 	commentsLoaded.value = false;
 	Object.assign(detail, structuredClone({
@@ -143,7 +149,7 @@ function loadPostPage(postId) {
 		return;
 	}
 
-	load('post', {
+	const postRequest = load('post', {
 		cacheKey: `post:${requestedPostId}`,
 		request: async () => {
 			const response = await getPostDetail(postId);
@@ -205,6 +211,37 @@ function loadPostPage(postId) {
 	});
 	// 댓글은 들고 있지 않는다. 쓰고 지우는 자리라 전에 받은 목록을 먼저 보이면 지운 댓글이 잠깐 되살아난다
 	loadComments(postId);
+	return postRequest;
+}
+
+async function retryPost() {
+	if (retryAttempt.value) {
+		return;
+	}
+
+	const postId = String(route.params.id);
+	const path = route.fullPath;
+	const attempt = Symbol();
+	retryAttempt.value = attempt;
+	await loadPostPage(postId, { retry: true });
+	if (retryAttempt.value !== attempt || String(route.params.id) !== postId) {
+		return;
+	}
+	if (notFound.value || String(detail.post.id) !== postId) {
+		retryAttempt.value = null;
+		return;
+	}
+
+	// 돌아온 본문이 재시도 버튼을 대신할 때 그 버튼에 남아 있던 초점만 옮긴다
+	const wasFocused = retryButton.value === document.activeElement;
+	postLoadError.value = false;
+	await nextTick();
+	if (retryAttempt.value === attempt) {
+		retryAttempt.value = null;
+		if (wasFocused && route.fullPath === path && document.activeElement === document.body) {
+			articleMain.value?.querySelector('h1')?.focus({ preventScroll: true });
+		}
+	}
 }
 
 function loadComments(postId = route.params.id) {
@@ -254,12 +291,18 @@ function applyPostReaction(reaction) {
 			<h1 class="not-found__title">글을 불러오지 못했습니다</h1>
 			<p class="not-found__text">잠시 후 다시 시도해 주세요.</p>
 			<div class="not-found__actions">
-				<button type="button" class="ui-button ui-button--accent" @click="loadPostPage(route.params.id)">
-					다시 시도
+				<button
+					ref="retryButton"
+					type="button"
+					class="ui-button ui-button--accent"
+					:aria-disabled="!!retryAttempt"
+					@click="retryPost"
+				>
+					{{ retryAttempt ? '다시 불러오는 중…' : '다시 시도' }}
 				</button>
 			</div>
 		</main>
-		<main v-else class="public-shell__main post-shell">
+		<main v-else ref="articleMain" class="public-shell__main post-shell">
 			<div class="post-shell__layout">
 				<div class="post-shell__column">
 					<PostArticleSkeleton v-if="loading.post" />
@@ -288,6 +331,7 @@ function applyPostReaction(reaction) {
 					<PostRelated
 						:posts="detail.relatedPosts"
 						:category-id="detail.post.categoryId ?? null"
+						:category-ready="readingReady"
 						:loading="loading.related"
 					/>
 				</div>

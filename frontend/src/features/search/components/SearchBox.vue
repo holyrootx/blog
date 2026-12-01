@@ -151,6 +151,10 @@ async function load(typed) {
 function onKeydown(event) {
 	// 조합 종료 직후에는 isComposing이 false여도 keyCode 229가 남을 수 있다.
 	if (event.isComposing || event.keyCode === 229) {
+		// 모달에는 전달하지 않고 입력기의 기본 취소 동작은 허용한다.
+		if (event.key === 'Escape') {
+			event.stopPropagation();
+		}
 		return;
 	}
 

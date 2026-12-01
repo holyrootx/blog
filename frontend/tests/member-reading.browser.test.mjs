@@ -214,6 +214,85 @@ test('읽던 자리가 있으면 저절로 옮기지 않고 단추를 띄우며,
 	assert.equal(await page.evaluate(() => document.activeElement === document.querySelector('[data-reading-root]').children[20]), true);
 });
 
+const readingPositionPath = '/api/v1/auth/me/reading-positions/9';
+const waitForPositionResponse = (method, options) => page.waitForResponse(response =>
+	new URL(response.url()).pathname === readingPositionPath && response.request().method() === method, options);
+
+async function openWithPendingPosition() {
+	let holdPosition;
+	const pending = new Promise(resolve => { holdPosition = resolve; });
+	positionHandler = route => { holdPosition(route); };
+	await openPage();
+	await visit('/posts/9');
+	return pending;
+}
+
+async function scrollToParagraph(index) {
+	await page.evaluate(() => document.fonts.ready.then(() => null));
+	await page.locator('[data-reading-root] > *').nth(index).evaluate(async block => {
+		const { SCROLL_OFFSET } = await import('/src/app/router/scrollToHash.js');
+		const rect = block.getBoundingClientRect();
+		window.scrollTo({ top: window.scrollY + rect.top + rect.height / 2 - SCROLL_OFFSET, behavior: 'instant' });
+	});
+}
+
+async function finishPositionLookup(route, position) {
+	const response = waitForPositionResponse('GET');
+	await ok(route, { ...position, savedAt: '2026-10-16T12:00:00Z' });
+	await (await response).finished();
+	await settleFrame();
+}
+
+test('늦은 읽기 위치 조회는 이미 지난 단추를 되살리거나 저장을 반복하지 않는다', { timeout: 15_000 }, async () => {
+	const pending = await openWithPendingPosition();
+	const oldHash = await page.locator('[data-reading-root] > *').nth(12).evaluate(async block => {
+		const { fingerprint } = await import('/src/features/post/composables/useReadingPosition.js');
+		return fingerprint(block);
+	});
+	const firstSave = waitForPositionResponse('PUT');
+	await scrollToParagraph(23);
+	const saved = await firstSave;
+	assert.equal(saved.status(), 200);
+	await saved.finished();
+	assert.equal(saved.request().postDataJSON().blockIndex, 23);
+	const scrollY = await page.evaluate(() => window.scrollY);
+	assert.ok(scrollY > 0);
+
+	await finishPositionLookup(pending, { blockIndex: 12, blockOffset: 500, blockHash: oldHash });
+	await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+	await settleFrame();
+	assert.deepEqual({
+		resumeCount: await resumeBar().count(),
+		scrollY: await page.evaluate(() => window.scrollY),
+		savedPositions: requests.filter(request => request.path === readingPositionPath && request.method === 'PUT')
+			.map(request => request.body),
+	}, { resumeCount: 0, scrollY, savedPositions: [saved.request().postDataJSON()] });
+});
+
+test('늦은 읽기 위치 조회가 와도 실패한 저장은 화면을 떠날 때 다시 보낸다', { timeout: 15_000 }, async () => {
+	const pending = await openWithPendingPosition();
+	await page.route(url => url.pathname === readingPositionPath, route => route.fulfill({
+		status: 500,
+		json: { success: false, message: '읽기 위치 저장 실패' },
+	}), { times: 1 });
+	const failedSave = waitForPositionResponse('PUT');
+	const warning = page.waitForEvent('console', { predicate: message => message.type() === 'warning'
+		&& message.text().includes('읽기 위치 저장 실패') });
+	await scrollToParagraph(23);
+	const failed = await failedSave;
+	assert.equal(failed.status(), 500);
+	await warning;
+	const position = failed.request().postDataJSON();
+	assert.equal(position.blockIndex, 23);
+
+	await finishPositionLookup(pending, position);
+	const retrySave = waitForPositionResponse('PUT', { timeout: 2000 });
+	await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+	const retried = await retrySave;
+	assert.equal(retried.status(), 200);
+	assert.deepEqual(retried.request().postDataJSON(), position);
+});
+
 test('같은 글에서 계정을 바꾸면 이전 회원의 이어서 읽기를 지우고 새 회원의 자리를 조회한다', async () => {
 	await openPage();
 	await visit('/posts/9');

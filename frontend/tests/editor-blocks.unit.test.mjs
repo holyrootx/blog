@@ -2,12 +2,71 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-	createBlock, insertPoint, moveBlockRange, normalizeIndents, subtreeEnd, toEditorBlocks, toMarkdown,
+	createBlock, firstImageUrlOf, insertPoint, moveBlockRange, normalizeIndents, subtreeEnd, toEditorBlocks, toMarkdown,
 } from '../src/features/admin/data/postEditorBlocks.js';
+import { collectDraftImageUrls } from '../src/features/admin/data/postDraftImages.js';
 import { applyMarkdownShortcut, orderedLabel } from '../src/features/admin/data/postEditorShortcuts.js';
 import { toPostBody } from '../src/shared/post/postContentMapper.js';
 
 const shape = blocks => blocks.map(block => `${block.type}@${block.indent}${block.type === 'todo' ? (block.checked ? '[x]' : '[ ]') : ''}:${block.text}`);
+
+test('기존 이미지의 균형 대괄호를 읽고 새 저장 뒤에도 대체 텍스트와 대표 주소를 유지한다', () => {
+	const source = '![사진 [최종]](/photo.png "60% center 1600x1200")';
+	const [image] = toEditorBlocks(source);
+	assert.deepEqual([image.type, image.alt, image.url, image.width, image.align, image.naturalWidth, image.naturalHeight],
+		['image', '사진 [최종]', '/photo.png', 60, 'center', 1600, 1200]);
+	assert.equal(firstImageUrlOf(source), '/photo.png');
+	const saved = toMarkdown([image]);
+	assert.equal(saved, String.raw`![사진 \[최종\]](/photo.png "60% center 1600x1200")`);
+	assert.equal(toEditorBlocks(saved)[0].alt, '사진 [최종]');
+	assert.equal(firstImageUrlOf(saved), '/photo.png');
+});
+
+test('새 이미지의 짝 없는 대괄호와 백슬래시도 저장하고 다시 읽는다', () => {
+	const alt = String.raw`사진 ] \ 최종 [`;
+	const saved = toMarkdown([createBlock('image', { alt, url: '/photo.png' })]);
+	assert.equal(saved, String.raw`![사진 \] \\ 최종 \[](/photo.png)`);
+	const [image] = toEditorBlocks(saved);
+	assert.equal(image.alt, alt);
+	assert.equal(image.url, '/photo.png');
+	assert.equal(toMarkdown([image]), saved);
+	assert.equal(toMarkdown([createBlock('image', { alt: '사진 최종', url: '/plain.png' })]), '![사진 최종](/plain.png)');
+});
+
+test('옛 저장본의 짝 없는 여는 대괄호는 그대로 읽고 새 저장에서만 이스케이프한다', () => {
+	const legacy = '![사진 [최종](/legacy.png)';
+	const [image] = toEditorBlocks(legacy);
+	assert.equal(image.alt, '사진 [최종');
+	assert.equal(image.url, '/legacy.png');
+	assert.equal(firstImageUrlOf(legacy), '/legacy.png');
+	assert.equal(toMarkdown([image]), String.raw`![사진 \[최종](/legacy.png)`);
+	assert.equal(toPostBody(legacy)[0].alt, '사진 [최종');
+});
+
+test('브라우저 보관본은 균형 대괄호·이스케이프·인라인·HTML에 있는 이미지 주소를 따로 모은다', (t) => {
+	const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+	t.after(() => {
+		if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor);
+		else delete globalThis.localStorage;
+	});
+	const draft = {
+		'admin:post-draft:new': JSON.stringify({ form: { title: '초안',
+			content: [
+				String.raw`본문 ![사진 [최종]](/first.png) 그리고 ![사진 \[두번째\]](/second.png)`,
+				'옛 쓰기 ![사진 [최종](/legacy.png)',
+				'<img alt="예" src="/html.png">',
+				'```', '![코드 예](/fenced.png)', '```',
+			].join('\n'),
+			thumbnailImageUrl: '/thumb.png',
+		} }),
+		getItem(key) { return this[key] ?? null; },
+	};
+	Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: draft });
+	assert.deepEqual(collectDraftImageUrls(), new Map(
+		['/first.png', '/second.png', '/legacy.png', '/html.png', '/fenced.png', '/thumb.png'].map(url => [url, ['초안']]),
+	));
+	assert.equal(firstImageUrlOf('```\n![코드 예](/fenced.png)\n```\n![실제 [최종]](/first.png)'), '/first.png');
+});
 
 const NESTED = [
 	'- a',
