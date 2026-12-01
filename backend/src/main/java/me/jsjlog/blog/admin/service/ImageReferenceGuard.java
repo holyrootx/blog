@@ -23,8 +23,8 @@ import org.springframework.util.StringUtils;
 @Component
 @RequiredArgsConstructor
 public class ImageReferenceGuard {
-	private static final Pattern IMAGE_URL = Pattern.compile(
-			"!\\[[^\\]]*\\]\\(([^)\\s]+)[^)]*\\)|<img[^>]+src=[\"']([^\"']+)[\"']");
+	private static final Pattern IMAGE_REFERENCE = Pattern.compile("!\\[|<img[^>]+src=[\"']([^\"']+)[\"']");
+	private static final Pattern MARKDOWN_DESTINATION = Pattern.compile("\\(([^)\\s]+)[^)]*\\)");
 	private static final Pattern UPLOAD_KEY = Pattern.compile(
 			"\\d{4}/\\d{2}/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?:-thumbnail[^/]*)?\\.[a-zA-Z0-9]+(?:[?#].*)?");
 
@@ -66,9 +66,20 @@ public class ImageReferenceGuard {
 	public static Set<String> collectUrls(String content, String imageUrl) {
 		Set<String> urls = new HashSet<>();
 		if (StringUtils.hasText(content)) {
-			var matcher = IMAGE_URL.matcher(content);
-			while (matcher.find()) {
-				String url = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+			var reference = IMAGE_REFERENCE.matcher(content);
+			var destination = MARKDOWN_DESTINATION.matcher(content);
+			int from = 0;
+			while (reference.find(from)) {
+				from = reference.end();
+				String url = reference.group(1);
+				if (url == null) {
+					int labelEnd = findMarkdownLabelEnd(content, from);
+					if (labelEnd < 0 || !destination.region(labelEnd + 1, content.length()).lookingAt()) {
+						continue;
+					}
+					url = destination.group(1);
+					from = destination.end();
+				}
 				if (StringUtils.hasText(url)) {
 					urls.add(url.trim());
 				}
@@ -78,5 +89,27 @@ public class ImageReferenceGuard {
 			urls.add(imageUrl.trim());
 		}
 		return urls;
+	}
+
+	private static int findMarkdownLabelEnd(String content, int start) {
+		int depth = 0;
+		for (int index = start; index < content.length(); index++) {
+			char character = content.charAt(index);
+			if (character == '\n' || character == '\r') {
+				break;
+			}
+			if (character == '\\' && index + 1 < content.length() && "[]\\".indexOf(content.charAt(index + 1)) >= 0) {
+				index++;
+			} else if (character == '[') {
+				depth++;
+			} else if (character == ']') {
+				if (depth == 0) {
+					return index;
+				}
+				depth--;
+			}
+		}
+		// 짝 없는 여는 대괄호와 줄바꿈을 허용했던 기존 첫 닫는 대괄호 규칙을 보존한다.
+		return content.indexOf(']', start);
 	}
 }

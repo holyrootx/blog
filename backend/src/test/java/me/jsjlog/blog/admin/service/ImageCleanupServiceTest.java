@@ -17,6 +17,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertAll;
 
 /**
  * 어떤 이미지를 지우고 어떤 이미지를 남기는지.
@@ -114,6 +115,51 @@ class ImageCleanupServiceTest {
 
 		assertThat(cleaner.collectUsedUrls(content, BASE + "c.webp"))
 				.containsExactlyInAnyOrder(BASE + "a.webp", BASE + "b.webp", BASE + "c.webp");
+	}
+
+	@Test
+	@DisplayName("같은 줄의 이미지와 대괄호가 든 기존 및 새 라벨의 주소를 모두 찾는다")
+	void collectsUrlsFromLegacyAndEscapedImageLabels() {
+		String content = """
+				일반 ![첫 사진](%sfirst.webp) 다음 ![사진 [최종]](%snested.webp)
+				![사진 \\] \\\\ 최종 \\[](%sescaped.webp)
+				![사진 \\[최종\\]](%sdimensions.webp "60%% center 1600x1200")
+				![사진 [최종](%slegacy-open.webp)
+				![중복](%sfirst.webp) <img src="%shtml.webp" alt="태그">
+				[일반 링크 [최종]](%snot-an-image.webp)
+				""".formatted(BASE, BASE, BASE, BASE, BASE, BASE, BASE, BASE);
+		String thumbnail = BASE + "cover.webp";
+		String[] expected = {
+				BASE + "first.webp", BASE + "nested.webp", BASE + "escaped.webp",
+				BASE + "dimensions.webp", BASE + "legacy-open.webp", BASE + "html.webp", thumbnail
+		};
+
+		assertAll(
+				() -> assertThat(ImageReferenceGuard.collectUrls(content, thumbnail)).containsExactlyInAnyOrder(expected),
+				() -> assertThat(cleaner.collectUsedUrls(content, thumbnail)).containsExactlyInAnyOrder(expected));
+	}
+
+	@Test
+	@DisplayName("대괄호가 중첩된 이미지의 안쪽 링크와 일반 링크는 이미지 주소가 아니다")
+	void doesNotCollectLinkDestinationsInsideOrOutsideImageLabels() {
+		String content = """
+				![사진 [세부 [보기]](%sinside.webp)](%simage.webp)
+				[자료 [최종]](%soutside.webp)
+				""".formatted(BASE, BASE, BASE);
+
+		assertThat(ImageReferenceGuard.collectUrls(content, BASE + "image.webp"))
+				.containsExactly(BASE + "image.webp");
+	}
+
+	@Test
+	@DisplayName("줄바꿈이 든 이전 이미지 라벨도 기존대로 참조를 수집한다")
+	void collectsOlderMultilineImageLabels() {
+		String url = BASE + "legacy-multiline.webp";
+		String content = "![첫 줄\n둘째 줄](" + url + ")";
+
+		assertAll(
+				() -> assertThat(ImageReferenceGuard.collectUrls(content, null)).containsExactly(url),
+				() -> assertThat(cleaner.collectUsedUrls(content, null)).containsExactly(url));
 	}
 
 	@Test
