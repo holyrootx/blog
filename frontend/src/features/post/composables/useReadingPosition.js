@@ -91,8 +91,14 @@ export function useReadingPosition({ postId, ready, memberId }) {
 			return;
 		}
 
-		resume.value = { ...saved, blockIndex: index };
-		lastSent = { postId: id, ...saved };
+		// 조회 중 저장을 시도했다면 최근 전송과 실패 후 재시도 상태를 그대로 둔다
+		if (lastSentAt === 0) {
+			lastSent = { postId: id, ...saved };
+		}
+		// 응답을 기다리는 동안 이미 지난 덩어리는 다시 제안하지 않는다
+		if (!latest || latest.blockIndex < index) {
+			resume.value = { ...saved, blockIndex: index };
+		}
 	}
 
 	function resumeReading() {
