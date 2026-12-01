@@ -445,11 +445,16 @@ async function submitReport({ reason, detail }) {
 
 const replyTargetId = ref(null);
 const replyDraft = ref('');
-const replyPending = ref(false);
 const replyError = ref('');
 const deletingReplyId = ref(null);
+const savingReplyIds = ref(new Set());
+const deletingReply = ref(false);
+const replyPending = computed(() => deletingReply.value || savingReplyIds.value.has(replyTargetId.value));
+const replyMutationPending = computed(() => deletingReply.value || savingReplyIds.value.size > 0);
+let replyFormGeneration = 0;
 
 function openReply(entry) {
+	replyFormGeneration += 1;
 	replyTargetId.value = entry.id;
 	replyDraft.value = entry.reply?.content ?? '';
 	replyError.value = '';
@@ -457,6 +462,7 @@ function openReply(entry) {
 }
 
 function cancelReply() {
+	replyFormGeneration += 1;
 	replyTargetId.value = null;
 }
 
@@ -466,7 +472,8 @@ async function saveReply(entry) {
 		return;
 	}
 
-	replyPending.value = true;
+	const generation = replyFormGeneration;
+	savingReplyIds.value.add(entry.id);
 	replyError.value = '';
 	const isCurrent = captureSession();
 
@@ -482,24 +489,27 @@ async function saveReply(entry) {
 			repliedAt: formatSeoulDateTime(now),
 			repliedAtIso: now,
 		};
-		replyTargetId.value = null;
-		notifySuccess('답글을 남겼습니다.');
+		// 저장은 원래 글에 반영하고, 그사이 다시 연 폼의 초안과 오류는 보존한다.
+		if (generation === replyFormGeneration) {
+			cancelReply();
+			notifySuccess('답글을 남겼습니다.');
+		}
 	} catch (error) {
-		if (isCurrent()) {
+		if (isCurrent() && generation === replyFormGeneration) {
 			replyError.value = error?.message ?? '답글을 남기지 못했습니다. 잠시 뒤에 다시 시도해 주세요.';
 		}
 	} finally {
 		if (isCurrent()) {
-			replyPending.value = false;
+			savingReplyIds.value.delete(entry.id);
 		}
 	}
 }
 
 async function confirmDeleteReply(entry) {
-	if (replyPending.value) {
+	if (replyMutationPending.value) {
 		return;
 	}
-	replyPending.value = true;
+	deletingReply.value = true;
 	actionError.value = '';
 	const isCurrent = captureSession();
 
@@ -516,7 +526,7 @@ async function confirmDeleteReply(entry) {
 		}
 	} finally {
 		if (isCurrent()) {
-			replyPending.value = false;
+			deletingReply.value = false;
 		}
 	}
 }
@@ -540,7 +550,8 @@ function resetForms() {
 	deletePending.value = false;
 	replyTargetId.value = null;
 	replyDraft.value = '';
-	replyPending.value = false;
+	savingReplyIds.value.clear();
+	deletingReply.value = false;
 	replyError.value = '';
 	deletingReplyId.value = null;
 	closeReport();
@@ -723,9 +734,9 @@ function resetForms() {
 											<button
 												class="comment__action comment__action--danger"
 												type="button"
-												:disabled="replyPending"
+												:disabled="replyMutationPending"
 												@click="confirmDeleteReply(entry)"
-											>{{ replyPending ? '지우는 중…' : '지우기' }}</button>
+											>{{ deletingReply ? '지우는 중…' : '지우기' }}</button>
 											<button class="comment__action" type="button" @click="deletingReplyId = null">취소</button>
 										</template>
 										<template v-else>
