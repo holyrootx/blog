@@ -63,7 +63,7 @@ function waitForScrollSettle() {
 }
 
 export function useCommentTarget({
-	postId, initialLoading, comments, mergeTarget, clearTarget, pauseAutoLoad, resumeAutoLoad,
+	postId, initialLoading, comments, targetStatus, mergeTarget, clearTarget, pauseAutoLoad, resumeAutoLoad,
 }) {
 	const targetLoading = ref(false);
 	const targetMessage = ref('');
@@ -81,16 +81,17 @@ export function useCommentTarget({
 		targetRetryable.value = false;
 	}
 
-	async function loadTarget(navigation, retry = false) {
+	async function loadTarget(navigation, retryButton = null) {
 		const requested = ++revision;
 		controller?.abort();
 		controller = new AbortController();
 		const { signal } = controller;
+		let focusAfterRetry = null;
 		// 대상을 받아 스크롤이 끝날 때까지 목록 끝 자동 불러오기를 멈춘다(useCommentFeed.pauseAutoLoad)
 		pauseAutoLoad();
 		targetLoading.value = true;
 		targetMessage.value = '';
-		targetRetryable.value = false;
+		targetRetryable.value = Boolean(retryButton);
 		const current = () => requested === revision && !signal.aborted
 			&& commentTargetNavigation.value === navigation && String(postId.value) === navigation.postId;
 
@@ -107,7 +108,8 @@ export function useCommentTarget({
 			const element = document.getElementById(`comment-${navigation.commentId}`);
 			if (element) {
 				navigation.finish('ready');
-				if (retry) {
+				if (retryButton) {
+					focusAfterRetry = element;
 					element.scrollIntoView({ block: 'center', behavior: 'smooth' });
 				}
 			} else {
@@ -124,10 +126,21 @@ export function useCommentTarget({
 				? '알림의 댓글을 볼 수 없습니다. 삭제되었거나 운영자가 숨긴 댓글일 수 있습니다.'
 				: '알림의 댓글을 불러오지 못했습니다. 다시 시도해 주세요.';
 			targetRetryable.value = !unavailable;
+			if (unavailable && retryButton) {
+				focusAfterRetry = targetStatus.value;
+			}
 			navigation.finish(unavailable ? 'unavailable' : 'error');
 		} finally {
 			if (current()) {
+				const shouldMoveFocus = focusAfterRetry && document.activeElement === retryButton;
 				targetLoading.value = false;
+				if (shouldMoveFocus) {
+					// 버튼이 사라지는 동안 새 화면이나 사용자가 선택한 초점을 덮지 않는다.
+					await nextTick();
+					if (current() && focusAfterRetry.isConnected && document.activeElement === document.body) {
+						focusAfterRetry.focus({ preventScroll: true });
+					}
+				}
 			}
 		}
 
@@ -154,10 +167,10 @@ export function useCommentTarget({
 		reset();
 	});
 
-	function retryTarget() {
+	function retryTarget(event) {
 		const navigation = commentTargetNavigation.value;
 		if (navigation && !targetLoading.value && navigation.postId === String(postId.value)) {
-			loadTarget(navigation, true);
+			loadTarget(navigation, event.currentTarget);
 		}
 	}
 

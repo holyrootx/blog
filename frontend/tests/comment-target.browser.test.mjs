@@ -281,3 +281,109 @@ test('back navigation reloads the target thread while preserving the previous sc
 	await page.locator('#comment-111').waitFor();
 	await page.waitForFunction(() => Math.abs(scrollY - 400) < 2);
 });
+
+const retryButton = () => page.getByRole('button', { name: '다시 시도', exact: true });
+const focused = locator => locator.evaluate(element => element === document.activeElement);
+
+async function tabTo(control) {
+	await control.waitFor();
+	for (let steps = 0; steps < 40 && !await focused(control); steps += 1) {
+		await page.keyboard.press('Tab');
+	}
+	assert.equal(await focused(control), true, 'Tab reaches the control');
+}
+
+async function openFailedNotification() {
+	await page.route('**/api/v1/auth/me', route => ok(route, { id: 7, nickname: '테스트 회원', role: 'ROLE_USER' }));
+	await page.route('**/api/v1/auth/csrf', route => ok(route, { headerName: 'X-CSRF-TOKEN', token: 'test' }));
+	await page.route('**/notifications/unread-count', route => ok(route, 0));
+	await page.route('**/notifications', route => ok(route, [{
+		id: 8, type: 'REPLY', commentId: 111, postId: 1, postTitle: '알림 목적지 확인',
+		actorNickname: '테스트 작성자', preview: '검사 답글', createdAt: '2026-10-03T09:00:00', unread: false,
+	}]));
+	handleContext = route => failure(route, 500);
+	await page.goto(server.resolvedUrls.local[0] + 'privacy');
+	await tabTo(page.locator('.notification-bell__trigger'));
+	await page.keyboard.press('Enter');
+	await tabTo(page.getByRole('button').filter({ hasText: '검사 답글' }));
+	await page.keyboard.press('Enter');
+	await page.waitForURL('**/posts/1#comment-111');
+	await page.getByText('알림의 댓글을 불러오지 못했습니다. 다시 시도해 주세요.').waitFor();
+	await tabTo(retryButton());
+}
+
+async function beginKeyboardRetry(key) {
+	const request = deferred();
+	handleContext = route => request.resolve(route);
+	await page.keyboard.press(key);
+	await page.getByText('알림의 댓글을 찾고 있습니다.').waitFor();
+	return request.promise;
+}
+
+test('keyboard retry from a public reply notification focuses the recovered reply', async context => {
+	await page.setViewportSize({ width: 390, height: 844 });
+	await openFailedNotification();
+	const request = await beginKeyboardRetry('Enter');
+	assert.equal(await focused(retryButton()), true);
+	assert.equal(await retryButton().getAttribute('aria-disabled'), 'true');
+	assert.equal(request.request().method(), 'GET');
+	assert.equal(new URL(request.request().url()).pathname, '/api/v1/blog/posts/1/comments/111/context');
+	await page.keyboard.press('Enter');
+	await ok(request, { targetCommentId: 111, item: thread(1) });
+	await arrived(111);
+	const target = page.locator('#comment-111');
+	context.diagnostic(JSON.stringify({ focusAfterSuccess: await page.evaluate(() => document.activeElement.id), contextRequests }));
+	assert.deepEqual(contextRequests, [111, 111]);
+	assert.equal(await retryButton().count(), 0);
+	assert.equal(await page.getByText('알림의 댓글을 불러오지 못했습니다. 다시 시도해 주세요.').count(), 0);
+	assert.equal(await focused(target), true, 'keyboard focus reaches the recovered reply');
+});
+
+test('keyboard retry keeps its button on another failure and focuses the unavailable notice on 410', async () => {
+	await openFailedNotification();
+	const request = await beginKeyboardRetry('Space');
+	await failure(request, 503);
+	await page.getByText('알림의 댓글을 불러오지 못했습니다. 다시 시도해 주세요.').waitFor();
+	assert.equal(await focused(retryButton()), true, 'retry remains focused after a repeated failure');
+	const lastRequest = await beginKeyboardRetry('Enter');
+	await failure(lastRequest, 410);
+	const notice = page.getByRole('status').filter({ hasText: '알림의 댓글을 볼 수 없습니다.' });
+	await notice.waitFor();
+	assert.equal(await retryButton().count(), 0);
+	assert.equal(await focused(notice), true);
+	assert.deepEqual(contextRequests, [111, 111, 111]);
+});
+
+test('a delayed retry preserves the control chosen with Tab while it loads', async () => {
+	await openFailedNotification();
+	const request = await beginKeyboardRetry('Space');
+	await page.keyboard.press('Tab');
+	const nextControl = await page.locator(':focus').elementHandle();
+	assert.ok(await nextControl.evaluate(element => element !== document.body && element.getAttribute('aria-disabled') !== 'true'));
+	await ok(request, { targetCommentId: 111, item: comment(111) });
+	await arrived(111);
+	assert.equal(await nextControl.evaluate(element => element === document.activeElement), true);
+});
+
+for (const newPostId of [1, 2]) {
+	test(`a retry delivered after navigating to post ${newPostId} and a new hash leaves focus alone`, async () => {
+		await observePreviousContext(true);
+		await openFailedNotification();
+		const request = await beginKeyboardRetry('Enter');
+		handleContext = (route, id) => ok(route, { targetCommentId: id, item: comment(id) });
+		await page.evaluate(async id => {
+			const { default: router } = await import('/src/app/router/index.js');
+			await router.push({ name: 'post-detail', params: { id }, hash: '#comment-222' });
+		}, newPostId);
+		await arrived(222);
+		const refresh = page.getByRole('button', { name: '댓글 새로고침' });
+		await refresh.focus();
+		await ok(request, { targetCommentId: 111, item: comment(111) });
+		const previous = await previousContextAt('body');
+		assert.equal(previous.aborted, true);
+		assert.deepEqual(previous.body, { status: 200, target: 111, parent: 111 });
+		assert.equal(await focused(refresh), true);
+		assert.equal(await page.locator('#comment-111').count(), 0);
+		assert.deepEqual(contextRequests, [111, 111, 222]);
+	});
+}
