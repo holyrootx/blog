@@ -184,6 +184,10 @@
 	margin-top: 46px;
 }
 
+.home-hero__profile[aria-busy='false'] > :only-child {
+	grid-column: 1 / -1;
+}
+
 .home-skeleton--avatar {
 	width: 96px;
 	height: 96px;
