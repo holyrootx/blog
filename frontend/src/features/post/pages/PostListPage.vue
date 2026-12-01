@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 
 import HighlightedText from '../../search/components/HighlightedText.vue';
@@ -32,9 +32,14 @@ const totalElements = ref(0);
 const totalPages = ref(0);
 const categoriesLoading = ref(true);
 const failed = ref(false);
+const refreshFailed = ref(false);
+const retryAttempt = ref(null);
+const retryButton = ref(null);
+const titleElement = ref(null);
+let hasRequestedFallback = false;
 
 const sections = useSectionLoader(['posts', 'fallback']);
-const loading = computed(() => sections.loading.posts);
+const loading = computed(() => sections.loading.posts && !(retryAttempt.value && refreshFailed.value));
 const fallbackLoading = computed(() => sections.loading.fallback);
 
 const listCondition = computed(() => readPostListQuery(route.query));
@@ -91,7 +96,7 @@ function queryFor(changes) {
  * 조건이 같으면 전에 받은 목록을 먼저 보여 준다. 글을 열었다가 뒤로 왔을 때 스켈레톤부터
  * 다시 그리지 않는다. 화면은 언제나 새로 받아 바꾼다.
  */
-function load() {
+async function load({ retry = false } = {}) {
 	const condition = {
 		page: page.value,
 		size: PAGE_SIZE,
@@ -100,14 +105,20 @@ function load() {
 		keyword: keyword.value,
 	};
 	const cacheKey = `post-list:${JSON.stringify(condition)}`;
-	let hasRequestedFallback = false;
+	const preserveVisibleList = retry && refreshFailed.value;
+	let succeeded = true;
 
-	sections.restart();
-	sections.cancel('fallback');
-	failed.value = false;
-	fallbackPosts.value = [];
+	if (!retry) {
+		sections.restart();
+		sections.cancel('fallback');
+		failed.value = false;
+		refreshFailed.value = false;
+		retryAttempt.value = null;
+		fallbackPosts.value = [];
+		hasRequestedFallback = false;
+	}
 
-	return sections.load('posts', {
+	await sections.load('posts', {
 		cacheKey,
 		request: () => getPosts(condition),
 		apply: (result) => {
@@ -124,18 +135,50 @@ function load() {
 			}
 		},
 		onError: (error, { showingCached }) => {
+			succeeded = false;
 			console.error(error);
-			// 전에 받은 목록을 보여 주고 있으면 그대로 둔다. 다시 받는 데 실패했다고 읽던 목록을 지우지 않는다
-			if (showingCached) {
+			refreshFailed.value = showingCached || preserveVisibleList;
+			failed.value = !refreshFailed.value;
+			if (refreshFailed.value) {
 				return;
 			}
-			failed.value = true;
 			posts.value = [];
 			fallbackPosts.value = [];
 			totalElements.value = 0;
 			totalPages.value = 0;
 		},
 	});
+	return succeeded;
+}
+
+async function retryList() {
+	if (retryAttempt.value) {
+		return;
+	}
+
+	const path = route.fullPath;
+	const attempt = Symbol();
+	retryAttempt.value = attempt;
+	const succeeded = await load({ retry: true });
+	if (retryAttempt.value !== attempt || route.fullPath !== path) {
+		return;
+	}
+	if (!succeeded) {
+		retryAttempt.value = null;
+		return;
+	}
+
+	// 성공해서 단추가 사라질 때 그 단추에 있던 초점만 목록 제목으로 옮긴다
+	const wasFocused = retryButton.value === document.activeElement;
+	failed.value = false;
+	refreshFailed.value = false;
+	await nextTick();
+	if (retryAttempt.value === attempt) {
+		retryAttempt.value = null;
+		if (wasFocused && route.fullPath === path && document.activeElement === document.body) {
+			titleElement.value?.focus({ preventScroll: true });
+		}
+	}
 }
 
 /**
@@ -166,7 +209,7 @@ function clearKeyword() {
 }
 
 // 주소가 바뀌면 다시 불러온다. 페이지·카테고리·정렬이 전부 주소에 있어서 이 하나로 끝난다
-watch(() => route.fullPath, load, { immediate: true });
+watch(() => route.fullPath, () => load(), { immediate: true });
 
 // 헤더도 같은 값을 쓴다. 같이 쓰는 자리를 거치므로 한 화면에 요청이 한 번만 나간다
 loadCategories().then((found) => {
@@ -180,7 +223,7 @@ loadCategories().then((found) => {
 <template>
 	<main class="public-shell__main post-list" :aria-busy="loading || categoriesLoading">
 		<header class="post-list__head">
-			<h1 class="post-list__title">{{ heading }}</h1>
+			<h1 ref="titleElement" class="post-list__title" tabindex="-1">{{ heading }}</h1>
 			<span v-if="loading" class="ui-skeleton post-list__count-skeleton" aria-hidden="true"></span>
 			<p v-else class="post-list__count">{{ totalElements }}편</p>
 			<button
@@ -227,6 +270,18 @@ loadCategories().then((found) => {
 			>인기순</RouterLink>
 		</nav>
 
+		<div v-if="failed || refreshFailed" :class="failed ? 'post-list__empty' : 'post-list__head'">
+			<p v-if="failed" role="alert">글을 불러오지 못했습니다.</p>
+			<p v-else role="status">글을 새로 불러오지 못해 이전 목록을 표시합니다.</p>
+			<button
+				ref="retryButton"
+				class="ui-button"
+				type="button"
+				:aria-disabled="!!retryAttempt"
+				@click="retryList"
+			>{{ retryAttempt ? '다시 불러오는 중…' : '다시 시도' }}</button>
+		</div>
+
 		<div v-if="loading" class="post-grid" aria-hidden="true">
 			<article v-for="index in PAGE_SIZE" :key="index" class="post-card post-card--skeleton">
 				<div class="post-card__image ui-skeleton"></div>
@@ -237,10 +292,7 @@ loadCategories().then((found) => {
 				</div>
 			</article>
 		</div>
-		<p v-else-if="failed" class="post-list__empty" role="alert">
-			글을 불러오지 못했습니다. 잠시 뒤에 다시 시도해 주세요.
-		</p>
-		<template v-else-if="posts.length === 0">
+		<template v-else-if="!failed && posts.length === 0">
 			<!--
 				검색어 뒤에 조사를 붙이지 않는다. 와/과, 이/가 는 앞말 받침에 따라 달라지는데
 				검색어는 사람이 치는 값이라 무엇이 올지 모른다. 붙이면 반드시 틀리는 경우가 생긴다
@@ -299,7 +351,7 @@ loadCategories().then((found) => {
 			</section>
 		</template>
 
-		<div v-else class="post-grid">
+		<div v-else-if="!failed" class="post-grid">
 			<RouterLink
 				v-for="post in posts"
 				:key="post.id"

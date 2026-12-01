@@ -105,6 +105,135 @@ async function expectEmpty(keyword) {
 }
 
 for (const width of [1280, 390]) {
+	for (const cached of [false, true]) {
+		test(`${width}px retries the same filtered second page after a ${cached ? 'cached' : 'cold'} failure`, { timeout: 15000 }, async () => {
+			await page.setViewportSize({ width, height: 900 });
+			const secondPage = { items: [post(2, '둘째 쪽 글')], totalElements: 25, totalPages: 3 };
+			const retryRequest = Promise.withResolvers();
+			const queries = [];
+			await page.route('**/api/v1/blog/categories', route => ok(route, [{ id: 1, name: '개발' }]));
+			await page.route('**/api/v1/blog/posts?*', route => {
+				const { searchParams } = new URL(route.request().url());
+				if (searchParams.get('page') !== '1') {
+					return ok(route, { ...secondPage, items: [post(1, '첫째 쪽 글')] });
+				}
+				const attempt = queries.push(Object.fromEntries(searchParams));
+				if (cached && attempt === 1) {
+					return ok(route, secondPage);
+				}
+				if (attempt === (cached ? 2 : 1)) {
+					return route.fulfill({ status: 503, json: { success: false, message: '조회 실패' } });
+				}
+				if (attempt === (cached ? 3 : 2)) {
+					retryRequest.resolve(route);
+					return;
+				}
+				return route.abort();
+			});
+			const query = new URLSearchParams({ category: '1', sort: 'popular', q: '스프링' });
+			const pager = list().getByRole('navigation', { name: '페이지' });
+			const clickPage = number => pager.getByRole('link', { name: String(number), exact: true }).click();
+			const first = list().getByRole('heading', { name: '첫째 쪽 글', exact: true });
+			const second = list().getByRole('heading', { name: '둘째 쪽 글', exact: true });
+			await page.goto(`${server.resolvedUrls.local[0]}posts?${query}`);
+			await first.waitFor();
+			if (cached) {
+				await clickPage(2);
+				await second.waitFor();
+				await clickPage(1);
+				await first.waitFor();
+			}
+
+			const failed = page.waitForResponse(response => response.status() === 503 &&
+				new URL(response.url()).pathname === '/api/v1/blog/posts');
+			await clickPage(2);
+			await (await failed).finished();
+			await page.waitForFunction(() => document.querySelector('.post-list')?.getAttribute('aria-busy') === 'false');
+			const retry = list().getByRole('button', { name: '다시 시도', exact: true });
+			await retry.waitFor({ timeout: 2000 });
+			const destination = page.url();
+			assert.equal(new URL(destination).searchParams.get('page'), '2');
+			assert.equal(await second.isVisible(), cached);
+			assert.equal(await pager.isVisible(), cached);
+			await retry.focus();
+			await page.keyboard.press('Enter');
+			const held = await retryRequest.promise;
+			const pending = list().getByRole('button', { name: '다시 불러오는 중…', exact: true });
+			await pending.waitFor();
+			assert.equal(await pending.getAttribute('aria-disabled'), 'true');
+			assert.equal(await pending.evaluate(element => element === document.activeElement), true);
+			await page.keyboard.press('Enter');
+			await pending.evaluate(element => element.click());
+			assert.equal(await second.isVisible(), cached);
+			assert.equal(await pager.isVisible(), cached);
+			const clear = list().getByRole('button', { name: '검색 지우기', exact: true });
+			if (cached) {
+				await clear.focus();
+				assert.equal(await clear.evaluate(element => element === document.activeElement), true);
+			}
+			await finish(held, secondPage);
+			await second.waitFor();
+			await pending.waitFor({ state: 'detached' });
+			const heading = list().getByRole('heading', { level: 1 });
+			assert.equal(await (cached ? clear : heading).evaluate(element => element === document.activeElement), true);
+			assert.equal(await pager.getByRole('link', { name: '2', exact: true }).getAttribute('aria-current'), 'page');
+			assert.equal(await retry.count(), 0);
+			assert.equal(page.url(), destination);
+			assert.deepEqual(queries, Array.from({ length: cached ? 3 : 2 }, () => ({
+				page: '1', size: '12', sort: 'popular', categoryId: '1', q: '스프링',
+			})));
+			assert.equal(heldRecommendations.length, 0);
+		});
+	}
+}
+
+test('an old retry failure cannot replace the current search or move its focus', async () => {
+	const initial = holdNextList('first');
+	await page.goto(`${server.resolvedUrls.local[0]}posts?q=first`);
+	await finish(await initial, null, 503);
+	const pendingRetry = holdNextList('first');
+	await list().getByRole('button', { name: '다시 시도', exact: true }).click();
+	const old = await pendingRetry;
+	const next = holdNextList('second');
+	await navigate('/posts?q=second');
+	await finish(await next, { items: [post(2, '새 검색의 글')], totalElements: 1, totalPages: 1 });
+	const clear = list().getByRole('button', { name: '검색 지우기', exact: true });
+	await clear.focus();
+	await finish(old, null, 503);
+
+	await list().getByRole('heading', { name: '새 검색의 글', exact: true }).waitFor();
+	assert.equal(await clear.evaluate(element => element === document.activeElement), true);
+	assert.equal(await list().getByRole('alert').count(), 0);
+	assert.equal(await list().getByRole('button', { name: '다시 시도', exact: true }).count(), 0);
+	assert.deepEqual(listRequests, ['first', 'first', 'second']);
+});
+
+test('retrying a cached empty search keeps its independent recommendation request', async () => {
+	await page.goto(`${server.resolvedUrls.local[0]}posts?q=missing`);
+	await finish(await waitForRecommendation(), [post(9, '캐시된 추천')]);
+	await page.getByRole('link', { name: '개인정보처리방침', exact: true }).click();
+	await page.waitForURL('**/privacy');
+	const refresh = holdNextList('missing');
+	await page.goBack();
+	const recommendation = await waitForRecommendation(1);
+	await finish(await refresh, null, 503);
+
+	const pendingRetry = holdNextList('missing');
+	const retry = list().getByRole('button', { name: '다시 시도', exact: true });
+	await retry.click();
+	const held = await pendingRetry;
+	await fallback().getByRole('heading', { name: '캐시된 추천', exact: true }).waitFor();
+	assert.equal(heldRecommendations.length, 2);
+	await finish(held, emptyResult);
+	await retry.waitFor({ state: 'detached' });
+	await finish(recommendation, [post(10, '새 추천')]);
+	await expectEmpty('missing');
+	await fallback().getByRole('heading', { name: '새 추천', exact: true }).waitFor();
+	assert.equal(heldRecommendations.length, 2);
+	assert.deepEqual(listRequests, ['missing', 'missing', 'missing']);
+});
+
+for (const width of [1280, 390]) {
 	test(`${width}px empty search finishes while the recommendation HTTP response is held`, async () => {
 		await page.setViewportSize({ width, height: 900 });
 		await page.emulateMedia({ reducedMotion: 'reduce' });
