@@ -57,13 +57,12 @@ const loading = ref(false);
 const loadError = ref('');
 let requestSeq = 0;
 
-const viewerOptions = computed(() => [
-	{ value: '', label: `전체 ${formatCount(result.value.counts.all)}` },
-	{ value: 'MEMBER', label: `회원 ${formatCount(result.value.counts.member)}` },
-	{ value: 'ANONYMOUS', label: `비회원 ${formatCount(result.value.counts.anonymous)}` },
-	{ value: 'ADMIN', label: `관리자 ${formatCount(result.value.counts.admin)}` },
-	{ value: 'BOT', label: `검색 봇 ${formatCount(result.value.counts.bot)}` },
-]);
+const summaryLoading = computed(() => loading.value && !loaded.value);
+const viewerOptions = computed(() => ['', 'MEMBER', 'ANONYMOUS', 'ADMIN', 'BOT'].map(value => {
+	const label = VIEWER_LABELS[value] ?? '전체';
+	const count = result.value.counts[value.toLowerCase() || 'all'];
+	return { value, label: loaded.value ? `${label} ${formatCount(count)}` : label };
+}));
 
 const emptyText = computed(() => {
 	if (result.value.counts.all === 0) {
@@ -139,20 +138,22 @@ function formatCount(count) {
 		@close="emit('close')"
 	>
 		<div class="admin-post-views">
-			<dl class="admin-post-views__summary" :aria-busy="!loaded">
+			<dl class="admin-post-views__summary" :aria-busy="summaryLoading">
 				<div class="admin-post-views__figure">
 					<dt>누적 조회수</dt>
 					<dd>
-						<span v-if="!loaded" class="ui-skeleton admin-post-views__value-skeleton" aria-hidden="true"></span>
-						<template v-else>{{ formatCount(result.totalViews) }}</template>
+						<span v-if="summaryLoading" class="ui-skeleton admin-post-views__value-skeleton" aria-hidden="true"></span>
+						<template v-else-if="loaded">{{ formatCount(result.totalViews) }}</template>
+						<template v-else>확인 불가</template>
 					</dd>
 					<dd class="admin-post-views__hint">세션마다 글 하나에 한 번 오르는 값입니다. 기록을 시작하기 전부터 쌓였습니다.</dd>
 				</div>
 				<div class="admin-post-views__figure">
 					<dt>조회 기록</dt>
 					<dd>
-						<span v-if="!loaded" class="ui-skeleton admin-post-views__value-skeleton" aria-hidden="true"></span>
-						<template v-else>{{ formatCount(result.counts.all) }}건</template>
+						<span v-if="summaryLoading" class="ui-skeleton admin-post-views__value-skeleton" aria-hidden="true"></span>
+						<template v-else-if="loaded">{{ formatCount(result.counts.all) }}건</template>
+						<template v-else>확인 불가</template>
 					</dd>
 					<dd class="admin-post-views__hint">같은 사람이 같은 글을 30분 안에 다시 열면 한 번으로 셉니다. 비회원은 사람 수가 아니라 방문 건수입니다.</dd>
 				</div>
