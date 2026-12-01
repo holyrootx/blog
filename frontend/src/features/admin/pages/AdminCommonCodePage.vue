@@ -81,10 +81,12 @@ const codes = ref([]);
 const codesLoading = ref(false);
 const codesError = ref('');
 let codesRequest = 0;
+const formVersion = ref(0);
 
 onScopeDispose(() => {
 	codesRequest += 1;
 	codesLoading.value = false;
+	formVersion.value += 1;
 });
 
 const groupFormOpen = ref(false);
@@ -92,8 +94,11 @@ const groupFormMode = ref('create');
 const groupForm = reactive({ groupCode: '', groupName: '', description: '', enabled: 'true', managedByEnum: false, updatedAt: null });
 const codeFormOpen = ref(false);
 const codeFormMode = ref('create');
+const codeFormGroup = ref(null);
 const codeForm = reactive({ code: '', codeName: '', description: '', sortOrder: '', enabled: 'true', managedByEnum: false, updatedAt: null });
 const saving = ref(false);
+const savingFormVersion = ref(null);
+const savingThisForm = computed(() => savingFormVersion.value === formVersion.value);
 const formError = ref('');
 
 const groupsPending = computed(() => !groupsLoaded.value && groupsLoading.value);
@@ -216,6 +221,7 @@ async function loadCodes() {
 }
 
 function openGroupCreate() {
+	formVersion.value += 1;
 	formError.value = '';
 	groupFormMode.value = 'create';
 	Object.assign(groupForm, { groupCode: '', groupName: '', description: '', enabled: 'true', managedByEnum: false, updatedAt: null });
@@ -224,6 +230,7 @@ function openGroupCreate() {
 
 function openGroupEdit() {
 	const group = selectedGroup.value;
+	formVersion.value += 1;
 	formError.value = '';
 	groupFormMode.value = 'edit';
 	Object.assign(groupForm, {
@@ -241,11 +248,15 @@ async function saveGroup() {
 	if (saving.value) {
 		return;
 	}
+	const version = formVersion.value;
+	const creating = groupFormMode.value === 'create';
+	const ownsForm = () => groupFormOpen.value && formVersion.value === version;
 	saving.value = true;
+	savingFormVersion.value = version;
 	formError.value = '';
 
 	try {
-		const saved = groupFormMode.value === 'create'
+		const saved = creating
 			? await createAdminCommonCodeGroup({
 				groupCode: groupForm.groupCode.trim(),
 				groupName: groupForm.groupName.trim(),
@@ -258,19 +269,26 @@ async function saveGroup() {
 				updatedAt: groupForm.updatedAt,
 			});
 
-		groupFormOpen.value = false;
-		notifySuccess(groupFormMode.value === 'create' ? '그룹을 추가했습니다.' : '그룹을 수정했습니다.');
-		// 새 그룹은 목록의 어느 페이지에 있든 바로 오른쪽에 연다
-		selectGroup(saved);
+		if (ownsForm()) {
+			groupFormOpen.value = false;
+			notifySuccess(creating ? '그룹을 추가했습니다.' : '그룹을 수정했습니다.');
+			// 저장한 폼이 아직 열려 있으면 해당 그룹을 오른쪽에 연다.
+			selectGroup(saved);
+		}
 		await loadGroups();
 	} catch (error) {
-		failWith(error.message);
+		if (ownsForm()) {
+			failWith(error.message);
+		}
 	} finally {
+		savingFormVersion.value = null;
 		saving.value = false;
 	}
 }
 
 function openCodeCreate() {
+	formVersion.value += 1;
+	codeFormGroup.value = selectedGroup.value;
 	formError.value = '';
 	codeFormMode.value = 'create';
 	Object.assign(codeForm, { code: '', codeName: '', description: '', sortOrder: '', enabled: 'true', managedByEnum: false, updatedAt: null });
@@ -278,6 +296,8 @@ function openCodeCreate() {
 }
 
 function openCodeEdit(code) {
+	formVersion.value += 1;
+	codeFormGroup.value = selectedGroup.value;
 	formError.value = '';
 	codeFormMode.value = 'edit';
 	Object.assign(codeForm, {
@@ -293,7 +313,7 @@ function openCodeEdit(code) {
 }
 
 async function saveCode() {
-	if (saving.value || !selectedGroup.value) {
+	if (saving.value || !codeFormGroup.value) {
 		return;
 	}
 	// 숫자가 아닌 순서를 그냥 보내면 비운 것으로 처리돼 맨 뒤로 가 버린다
@@ -302,13 +322,17 @@ async function saveCode() {
 		failWith('순서는 0부터 9999까지 숫자로 입력해 주세요.');
 		return;
 	}
+	const version = formVersion.value;
+	const creating = codeFormMode.value === 'create';
+	const ownsForm = () => codeFormOpen.value && formVersion.value === version;
 	saving.value = true;
+	savingFormVersion.value = version;
 	formError.value = '';
-	const groupCode = selectedGroup.value.groupCode;
+	const groupCode = codeFormGroup.value.groupCode;
 	const sortOrder = sortOrderText === '' ? null : Number(sortOrderText);
 
 	try {
-		if (codeFormMode.value === 'create') {
+		if (creating) {
 			await createAdminCommonCode(groupCode, {
 				code: codeForm.code.trim(),
 				codeName: codeForm.codeName.trim(),
@@ -325,13 +349,18 @@ async function saveCode() {
 			});
 		}
 
-		codeFormOpen.value = false;
-		notifySuccess(codeFormMode.value === 'create' ? '코드를 추가했습니다.' : '코드를 수정했습니다.');
+		if (ownsForm()) {
+			codeFormOpen.value = false;
+			notifySuccess(creating ? '코드를 추가했습니다.' : '코드를 수정했습니다.');
+		}
 		// 코드 수가 왼쪽 목록에도 보이므로 둘 다 다시 읽는다
 		await Promise.all([loadCodes(), loadGroups()]);
 	} catch (error) {
-		failWith(error.message);
+		if (ownsForm()) {
+			failWith(error.message);
+		}
 	} finally {
+		savingFormVersion.value = null;
 		saving.value = false;
 	}
 }
@@ -529,7 +558,7 @@ onMounted(search);
 
 			<template #footer>
 				<button class="admin-button admin-button--solid" type="button" :disabled="saving" @click="saveGroup">
-					{{ saving ? '저장 중…' : '저장' }}
+					{{ savingThisForm ? '저장 중…' : '저장' }}
 				</button>
 				<button class="admin-button admin-button--ghost" type="button" @click="groupFormOpen = false">닫기</button>
 			</template>
@@ -539,8 +568,8 @@ onMounted(search);
 			:open="codeFormOpen"
 			:title="codeFormMode === 'create' ? '코드 추가' : '코드 수정'"
 			:description="codeFormMode === 'create'
-				? `${selectedGroup?.groupName ?? ''} 그룹에 넣습니다. 코드 값은 만든 뒤 바꿀 수 없습니다.`
-				: `${selectedGroup?.groupCode ?? ''} / ${codeForm.code} — 코드 값은 바꿀 수 없습니다.`"
+				? `${codeFormGroup?.groupName ?? ''} 그룹에 넣습니다. 코드 값은 만든 뒤 바꿀 수 없습니다.`
+				: `${codeFormGroup?.groupCode ?? ''} / ${codeForm.code} — 코드 값은 바꿀 수 없습니다.`"
 			:close-on-backdrop="false"
 			size="small"
 			@close="codeFormOpen = false"
@@ -569,7 +598,7 @@ onMounted(search);
 
 			<template #footer>
 				<button class="admin-button admin-button--solid" type="button" :disabled="saving" @click="saveCode">
-					{{ saving ? '저장 중…' : '저장' }}
+					{{ savingThisForm ? '저장 중…' : '저장' }}
 				</button>
 				<button class="admin-button admin-button--ghost" type="button" @click="codeFormOpen = false">닫기</button>
 			</template>
