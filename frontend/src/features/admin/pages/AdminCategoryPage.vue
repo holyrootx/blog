@@ -307,6 +307,15 @@ onScopeDispose(() => {
 			@row-click="openEditForm"
 			@retry="search"
 		>
+			<template #cell-name="{ row }">
+				<button
+					class="admin-category__edit-button"
+					type="button"
+					:aria-label="`${row.name} 수정`"
+					@click.stop="openEditForm(row)"
+				>{{ row.name }}</button>
+			</template>
+
 			<!-- 글 수는 관리자 전용 API 에서 내려올 값 -->
 			<template #cell-postCount="{ value }">
 				<span v-if="value === null" class="admin-category__pending">연결 전</span>
@@ -423,3 +432,22 @@ onScopeDispose(() => {
 		</BaseModal>
 	</div>
 </template>
+
+<style scoped>
+.admin-category__edit-button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: start;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+
+.admin-category__edit-button:focus-visible {
+	outline: 2px solid var(--admin-accent);
+	outline-offset: 2px;
+}
+</style>

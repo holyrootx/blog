@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { useRoute, useRouter } from 'vue-router';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
 
 import {
 	deleteAdminPost,
@@ -238,13 +238,23 @@ const CONFIRM_TEXTS = {
 
 const confirmText = computed(() => CONFIRM_TEXTS[confirmAction.value] ?? { title: '', description: '' });
 
+function canEditPost(post) {
+	return !isTrash.value && !post.deletedAt;
+}
+
+function editPostLocation(postId) {
+	return {
+		name: 'admin-post-edit',
+		params: { postId },
+		query: toAdminPostListQuery({ ...applied.value, page: page.value, pageSize: pageSize.value }),
+	};
+}
+
 function openPost(post) {
-	if (post.deletedAt) {
+	if (!canEditPost(post)) {
 		return;
 	}
-	router.push({ name: 'admin-post-edit', params: { postId: post.id },
-		query: toAdminPostListQuery({ ...applied.value, page: page.value, pageSize: pageSize.value }),
-	});
+	router.push(editPostLocation(post.id));
 }
 
 function askAction(action, post) {
@@ -360,6 +370,17 @@ watch(() => route.fullPath, () => {
 			@row-click="openPost"
 			@retry="reload"
 		>
+			<template #cell-title="{ row }">
+				<RouterLink
+					v-if="canEditPost(row)"
+					class="admin-post__edit-link"
+					:to="editPostLocation(row.id)"
+					:aria-label="`${row.title} 편집`"
+					@click.stop
+				>{{ row.title }}</RouterLink>
+				<template v-else>{{ row.title }}</template>
+			</template>
+
 			<template #cell-status="{ value, row }">
 				<span
 					class="admin-badge"
@@ -491,3 +512,15 @@ watch(() => route.fullPath, () => {
 		</BaseModal>
 	</div>
 </template>
+
+<style scoped>
+.admin-post__edit-link {
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+
+.admin-post__edit-link:focus-visible {
+	outline: 2px solid var(--admin-accent);
+	outline-offset: 2px;
+}
+</style>
