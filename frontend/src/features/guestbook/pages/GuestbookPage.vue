@@ -101,6 +101,12 @@ async function load(entryId = null) {
 			return;
 		}
 
+		// 범위를 벗어난 빈 쪽은 건너뛰고 마지막 유효한 쪽을 받을 때까지 현재 목록을 유지한다.
+		if (entryId === null && result.items.length === 0 && result.totalPages > 0 && page.value > result.totalPages) {
+			await router.replace({ query: { ...route.query, page: String(result.totalPages) } });
+			return;
+		}
+
 		entries.value = result.items;
 		totalElements.value = result.totalElements;
 		totalPages.value = result.totalPages;
@@ -109,12 +115,6 @@ async function load(entryId = null) {
 
 		if (entryId !== null) {
 			await revealTarget(entryId, result.page);
-			return;
-		}
-
-		// 지운 뒤처럼 쪽이 비었는데 앞쪽이 남아 있으면 마지막 쪽으로 간다. 빈 쪽만 보이면 다 사라진 줄 안다
-		if (result.items.length === 0 && result.totalPages > 0 && page.value > result.totalPages) {
-			await router.replace({ query: { ...route.query, page: String(result.totalPages) } });
 		}
 	} catch (error) {
 		if (controller !== current || !isCurrentSession() || error?.name === 'AbortError') {
@@ -177,7 +177,7 @@ watch(page, () => {
 // 방명록을 보던 중에 알림을 눌러도 다시 찾는다. 쪽 감시보다 뒤에 두어야 이 요청이 마지막으로 남는다
 watch(() => route.query.entry, (value) => {
 	const entryId = toId(value);
-	if (entryId !== null && loaded.value) {
+	if (entryId !== null && isSessionReady) {
 		load(entryId);
 	}
 });
@@ -375,6 +375,7 @@ async function confirmDelete(entry) {
 		if (!isCurrent()) {
 			return;
 		}
+		entries.value = entries.value.filter((item) => item.id !== entry.id);
 		deletingId.value = null;
 		notifySuccess('방명록 글을 지웠습니다.');
 		await load();
@@ -599,7 +600,7 @@ function resetForms() {
 				<button type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
 			</div>
 
-			<div v-else-if="!loaded" class="guestbook__skeleton" aria-hidden="true">
+			<div v-else-if="!loaded || (loading && entries.length === 0)" class="guestbook__skeleton" aria-hidden="true">
 				<div v-for="index in SKELETON_ROWS" :key="index" class="comments__row-skeleton">
 					<span class="ui-skeleton ui-skeleton--circle"></span>
 					<div>
@@ -616,11 +617,11 @@ function resetForms() {
 					<button type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
 				</div>
 
-				<p v-if="entries.length === 0 && !loadError" class="guestbook__empty">
+				<p v-if="entries.length === 0 && totalElements === 0 && !loadError" class="guestbook__empty">
 					아직 남겨진 글이 없습니다. 첫 인사를 남겨 주세요.
 				</p>
 
-				<ul v-else class="comment-list guestbook__list" :class="{ 'guestbook__list--refreshing': loading }">
+				<ul v-else-if="entries.length > 0" class="comment-list guestbook__list" :class="{ 'guestbook__list--refreshing': loading }">
 					<li
 						v-for="entry in entries"
 						:id="`guestbook-${entry.id}`"
