@@ -172,6 +172,67 @@ test('the operator replies inline, edits and removes the reply', async () => {
 	assert.ok(lastRequest('DELETE', /\/admin\/blog\/guestbook\/2\/reply$/));
 });
 
+for (const retryStatus of [200, 503]) {
+	test(`a cancelled reply retry returning ${retryStatus} preserves the other entry's draft`, { timeout: 20000 }, async () => {
+		member = { id: 7, nickname: '운영자', role: 'ROLE_ADMIN' };
+		entries = [entry(11), entry(22)];
+		const retry = Promise.withResolvers();
+		const writes = [];
+		await page.route('**/api/v1/admin/blog/guestbook/*/reply', route => {
+			const request = route.request();
+			writes.push([request.method(), new URL(request.url()).pathname, request.postDataJSON().content]);
+			if (writes.length === 1) {
+				return fail(route, 503, 'TEST_UNAVAILABLE', '첫 답글 저장 실패');
+			}
+			if (writes.length === 2) {
+				retry.resolve(route);
+				return;
+			}
+			return ok(route);
+		});
+
+		await visit('guestbook');
+		const first = entryItem(11), second = entryItem(22);
+		await first.getByRole('button', { name: '답글', exact: true }).click();
+		await first.getByRole('textbox').fill('첫 답글');
+		await first.getByRole('button', { name: '답글 등록' }).click();
+		await first.getByRole('alert').getByText('첫 답글 저장 실패').waitFor();
+		assert.equal(await first.getByRole('textbox').inputValue(), '첫 답글');
+		await first.getByRole('button', { name: '답글 등록' }).click();
+		const held = await retry.promise;
+		assert.equal(await first.getByRole('button', { name: '등록 중' }).isDisabled(), true);
+		await first.getByRole('button', { name: '취소' }).click();
+		await second.getByRole('button', { name: '답글', exact: true }).click();
+		const draft = second.getByRole('textbox');
+		assert.equal(await draft.inputValue(), '');
+		assert.equal(await second.getByRole('alert').count(), 0);
+		await draft.fill('둘째 답글');
+		const canSubmitBeforeResponse = await second.locator('button[type=submit]').isEnabled();
+
+		const response = page.waitForResponse(item => item.request() === held.request());
+		if (retryStatus === 200) {
+			await ok(held);
+			await first.locator('.reply').getByText('첫 답글').waitFor();
+		} else {
+			await fail(held, retryStatus, 'TEST_UNAVAILABLE', '첫 답글 재시도 실패');
+		}
+		assert.equal(await (await response).finished(), null);
+		await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+		assert.equal(await draft.isVisible(), true);
+		assert.equal(await draft.inputValue(), '둘째 답글');
+		assert.deepEqual(await second.getByRole('alert').allTextContents(), []);
+		assert.equal(canSubmitBeforeResponse, true);
+		assert.equal(await first.locator('.reply').count(), retryStatus === 200 ? 1 : 0);
+		await second.getByRole('button', { name: '답글 등록' }).click();
+		await second.locator('.reply').getByText('둘째 답글').waitFor();
+		assert.deepEqual(writes, [
+			['PUT', '/api/v1/admin/blog/guestbook/11/reply', '첫 답글'],
+			['PUT', '/api/v1/admin/blog/guestbook/11/reply', '첫 답글'],
+			['PUT', '/api/v1/admin/blog/guestbook/22/reply', '둘째 답글'],
+		]);
+	});
+}
+
 test('pages move through the query string and the server is asked from zero', async () => {
 	listHandler = (route, url) => {
 		const requested = Number(url.searchParams.get('page'));

@@ -76,10 +76,12 @@ const selectedNames = computed(() => selectedIds.value
 	.filter(Boolean));
 
 const { loading, loadError, load: loadCategories } = useAdminListRequest({
-	request: getAdminCategories,
+	request(condition) {
+		selectedIds.value = [];
+		return getAdminCategories(condition);
+	},
 	apply(result) {
 		categories.value = result;
-		selectedIds.value = [];
 
 		if (page.value > totalPages.value) {
 			page.value = Math.max(1, totalPages.value);
