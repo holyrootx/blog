@@ -1,3 +1,5 @@
+import { readImageLabel } from '../../../shared/post/postImageMarkdown.js';
+
 const KEY_PREFIX = 'admin:post-draft:';
 
 /**
@@ -9,7 +11,8 @@ const KEY_PREFIX = 'admin:post-draft:';
  * 이건 이 브라우저 것만 안다. 다른 기기에서 쓰던 글은 여기 안 잡힌다. 그래서 완전한
  * 보호 장치가 아니고, 서버의 7일 유예가 주 장치다.
  */
-const IMAGE_URL = /!\[[^\]]*\]\(([^)\s]+)[^)]*\)|<img[^>]+src=["']([^"']+)["']/g;
+const IMAGE_REFERENCE = /!\[|<img[^>]+src=["']([^"']+)["']/g;
+const DRAFT_DESTINATION = /^\(([^)\s]+)[^)]*\)/;
 
 /** @returns 주소 → 그 주소를 쓰는 임시저장 글 제목 목록 */
 export function collectDraftImageUrls() {
@@ -51,12 +54,22 @@ function urlsIn(content) {
 	}
 
 	const urls = [];
+	let consumed = 0;
 
-	for (const match of content.matchAll(IMAGE_URL)) {
-		const url = match[1] ?? match[2];
+	for (const match of content.matchAll(IMAGE_REFERENCE)) {
+		if (match.index < consumed) {
+			continue;
+		}
+		if (match[1]) {
+			urls.push(match[1].trim());
+			continue;
+		}
 
-		if (url) {
-			urls.push(url.trim());
+		const label = readImageLabel(content, match.index);
+		const destination = label && content.slice(label.destinationStart).match(DRAFT_DESTINATION);
+		if (destination) {
+			urls.push(destination[1].trim());
+			consumed = label.destinationStart + destination[0].length;
 		}
 	}
 

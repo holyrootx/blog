@@ -10,7 +10,7 @@
  */
 
 import { safeHref } from '../../features/admin/data/inlineMarkdown.js';
-import { IMAGE_LINE_PATTERN, parseImageTitle } from './postImageMarkdown.js';
+import { parseImageLine, parseImageTitle } from './postImageMarkdown.js';
 import { DETAILS_OPEN, readDetails } from './postDetailsMarkdown.js';
 import { isTableStart, readTable } from './postTableMarkdown.js';
 import { splitColorSpans } from './postInlineColors.js';
@@ -184,16 +184,16 @@ export function toPostBody(content, context = { headingIndex: 1 }) {
 		}
 
 		// 줄 전체가 이미지면 블록으로 뽑는다. 문장에 섞인 것은 문단 안 인라인으로 남는다
-		const image = line.match(IMAGE_LINE_PATTERN);
+		const image = parseImageLine(line);
 		if (image) {
 			flushAll();
 
-			const src = safeHref(image[2]);
+			const src = safeHref(image.url);
 
 			// 허용하지 않는 주소면 아무것도 그리지 않는다.
 			// 깨진 이미지 아이콘보다 없는 편이 낫다
 			if (src) {
-				blocks.push({ type: 'image', src, alt: image[1], ...parseImageTitle(image[3]) });
+				blocks.push({ type: 'image', src, alt: image.alt, ...parseImageTitle(image.title) });
 			}
 
 			continue;
