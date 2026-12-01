@@ -167,3 +167,151 @@ for (const moved of [false, true]) {
 		assert.equal(await retryButton(page).count(), 0);
 	});
 }
+
+async function mockPostClipboard(page) {
+	await page.addInitScript(() => {
+		const calls = [];
+		const clipboard = {
+			writeText: url => new Promise((resolve, reject) => calls.push({ url, resolve, reject })),
+		};
+		Object.defineProperty(navigator, 'clipboard', { value: clipboard });
+		window.postClipboardFixture = { clipboard, calls };
+	});
+	const button = page.locator('.post-reactions button').filter({ has: page.locator('[aria-live="polite"]') });
+	return {
+		button,
+		notice: () => button.innerText(),
+		urls: () => page.evaluate(() => window.postClipboardFixture.calls.map(call => call.url)),
+		async press() {
+			assert.equal(await page.evaluate(() => navigator.clipboard === window.postClipboardFixture?.clipboard), true);
+			await button.press('Enter');
+		},
+		async finish(index, succeeds) {
+			await page.evaluate(({ index, succeeds }) => {
+				const call = window.postClipboardFixture.calls[index];
+				if (succeeds) call.resolve();
+				else call.reject(new DOMException('합성 거부', 'NotAllowedError'));
+			}, { index, succeeds });
+		},
+	};
+}
+
+async function freezeShareClock(page) {
+	const time = Date.parse('2026-12-01T12:00:00Z');
+	await page.clock.install({ time });
+	await page.clock.pauseAt(time + 10000);
+}
+
+test('a single share shows either result for two seconds', async t => {
+	const { page, open } = await setup(t, 1280);
+	const clipboard = await mockPostClipboard(page);
+	await open(1);
+	await heading(page, 1).waitFor();
+	await freezeShareClock(page);
+	for (const [index, succeeds] of [true, false].entries()) {
+		await clipboard.press();
+		await clipboard.finish(index, succeeds);
+		const expected = succeeds ? '복사했어요' : '복사 안 됨';
+		assert.equal(await clipboard.notice(), expected);
+		await page.clock.runFor(1999);
+		assert.equal(await clipboard.notice(), expected);
+		await page.clock.runFor(1);
+		assert.equal(await clipboard.notice(), '공유');
+	}
+	assert.deepEqual(await clipboard.urls(), [page.url(), page.url()]);
+});
+
+for (const latestSucceeds of [true, false]) {
+	test(`a late share ${latestSucceeds ? 'refusal' : 'success'} cannot overwrite the latest result`, async t => {
+		const { page, open } = await setup(t, latestSucceeds ? 1280 : 390);
+		const clipboard = await mockPostClipboard(page);
+		await open(1);
+		await clipboard.press();
+		await clipboard.press();
+		await clipboard.finish(1, latestSucceeds);
+		const expected = latestSucceeds ? '복사했어요' : '복사 안 됨';
+		assert.equal(await clipboard.notice(), expected);
+		await clipboard.finish(0, !latestSucceeds);
+		assert.deepEqual(await clipboard.urls(), [page.url(), page.url()]);
+		assert.equal(await clipboard.notice(), expected);
+	});
+}
+
+test('an earlier share cannot clear the latest result before its two seconds end', async t => {
+	const { page, open } = await setup(t, 390);
+	const clipboard = await mockPostClipboard(page);
+	await open(1);
+	await clipboard.press();
+	await clipboard.press();
+	await freezeShareClock(page);
+	await clipboard.finish(0, false);
+	await page.clock.runFor(1000);
+	await clipboard.finish(1, true);
+	assert.equal(await clipboard.notice(), '복사했어요');
+	await page.clock.runFor(1000);
+	assert.equal(await clipboard.notice(), '복사했어요');
+	await page.clock.runFor(999);
+	assert.equal(await clipboard.notice(), '복사했어요');
+	await page.clock.runFor(1);
+	assert.equal(await clipboard.notice(), '공유');
+});
+
+for (const oldSucceeds of [true, false]) {
+	test(`old share ${oldSucceeds ? 'success' : 'refusal'} cannot change a cached article's notice`, async t => {
+		const { page, hold, finish, open, navigate } = await setup(t, oldSucceeds ? 1280 : 390);
+		const clipboard = await mockPostClipboard(page);
+		await open(2);
+		await heading(page, 2).waitFor();
+		await navigate(1);
+		await heading(page, 1).waitFor();
+		await clipboard.button.evaluate(button => { window.shareButtonBeforeNavigation = button; });
+		await clipboard.press();
+		const nextBody = hold(`${apiBase}/2`);
+		await navigate(2);
+		await heading(page, 2).waitFor();
+		assert.equal(await clipboard.button.evaluate(button => button === window.shareButtonBeforeNavigation), true);
+		try {
+			let expected = '공유';
+			if (!oldSucceeds) {
+				await clipboard.press();
+				await clipboard.finish(1, true);
+				expected = '복사했어요';
+			}
+			assert.equal(await clipboard.notice(), expected);
+			await clipboard.finish(0, oldSucceeds);
+			assert.deepEqual(await clipboard.urls(), oldSucceeds ? [`${origin}/posts/1`] : [`${origin}/posts/1`, `${origin}/posts/2`]);
+			assert.equal(new URL(page.url()).pathname, '/posts/2');
+			assert.equal(await clipboard.notice(), expected);
+		} finally {
+			await finish(await nextBody(), post(2));
+		}
+	});
+}
+
+test('a cached round trip clears the previous share notice and does not revive a pending copy', async t => {
+	const { page, open, navigate } = await setup(t, 390);
+	const clipboard = await mockPostClipboard(page);
+	await open(2);
+	await heading(page, 2).waitFor();
+	await navigate(1);
+	await heading(page, 1).waitFor();
+	await clipboard.button.evaluate(button => { window.shareButtonBeforeNavigation = button; });
+	await clipboard.press();
+	await clipboard.finish(0, true);
+	assert.equal(await clipboard.notice(), '복사했어요');
+
+	await navigate(2);
+	await heading(page, 2).waitFor();
+	const moved = await clipboard.notice();
+	await navigate(1);
+	await heading(page, 1).waitFor();
+	await clipboard.press();
+	await navigate(2);
+	await heading(page, 2).waitFor();
+	await navigate(1);
+	await heading(page, 1).waitFor();
+	assert.equal(await clipboard.button.evaluate(button => button === window.shareButtonBeforeNavigation), true);
+	await clipboard.finish(1, false);
+	assert.deepEqual(await clipboard.urls(), [`${origin}/posts/1`, `${origin}/posts/1`]);
+	assert.deepEqual([moved, await clipboard.notice()], ['공유', '공유']);
+});
