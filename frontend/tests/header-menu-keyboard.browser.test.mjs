@@ -492,3 +492,39 @@ for (const width of [1280, 390]) {
 		assert.equal(await focused(outside()), true);
 	});
 }
+
+test('390: keyboard site navigation restores focus when the activated link is removed', async () => {
+	await openPage(390);
+	const trigger = siteTrigger();
+	const allPosts = sitePanel().getByRole('link', { name: '전체 글', exact: true });
+	const category = sitePanel().getByRole('link', { name: '메뉴 검사 분류', exact: true });
+
+	for (let tabCount = 0; tabCount < 4 && !await focused(trigger); tabCount += 1) {
+		await page.keyboard.press('Tab');
+	}
+	assert.equal(await focused(trigger), true);
+	await page.keyboard.press('Enter');
+	await category.waitFor();
+	await page.keyboard.press('Tab');
+	assert.equal(await focused(allPosts), true);
+	await page.keyboard.press('Enter');
+	await page.waitForURL('**/posts');
+	await sitePanel().waitFor({ state: 'detached' });
+	assert.equal(await focused(trigger), true, 'focus after navigation to the post list');
+
+	await page.keyboard.press('Enter');
+	await allPosts.waitFor();
+	await page.keyboard.press('Tab');
+	assert.equal(await focused(allPosts), true);
+	await page.keyboard.press('Enter');
+	await settled();
+	assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+	assert.equal(await focused(allPosts), true, 'focus after choosing the current URL');
+
+	await page.keyboard.press('Tab');
+	assert.equal(await focused(category), true);
+	await page.keyboard.press('Enter');
+	await page.waitForURL('**/posts?category=3');
+	await sitePanel().waitFor({ state: 'detached' });
+	assert.equal(await focused(trigger), true, 'focus after changing the post category');
+});
