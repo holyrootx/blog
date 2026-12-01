@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { build, preview } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import { chromium } from 'playwright';
 
@@ -15,17 +18,25 @@ const filters = { page: '3', size: '50', status: 'DRAFT', categoryId: '1', keywo
 const expectedListQuery = { page: '2', size: '50', status: 'DRAFT', categoryId: '1', keyword: '이동', trash: 'false' };
 const postListPath = '/admin/posts?' + new URLSearchParams(filters);
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
-let server, browser, origin;
+let server, browser, origin, outputDir;
 
 before(async () => {
-	server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)),
-		configFile: false, plugins: [vue()], server: { host: '127.0.0.1', port: 0 } });
-	await server.listen();
+	outputDir = await mkdtemp(join(tmpdir(), 'blog-admin-edit-keyboard-'));
+	const config = { root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+		logLevel: 'error', plugins: [vue()], build: { outDir: outputDir } };
+	await build(config);
+	server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } });
 	origin = new URL(server.resolvedUrls.local[0]).origin;
 	browser = await chromium.launch({ headless: true,
 		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
 });
-after(async () => { await browser?.close(); await server?.close(); });
+after(async () => {
+	await browser?.close();
+	await server?.close();
+	if (outputDir) {
+		await rm(outputDir, { recursive: true, force: true });
+	}
+});
 
 async function setup(t, width = 1280) {
 	const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
@@ -55,7 +66,7 @@ async function setup(t, width = 1280) {
 		if (path === '/api/v1/admin/blog/posts/101') return ok(route, post);
 		return ok(route);
 	});
-	return { context, page, requests };
+	return { page, requests };
 }
 
 async function tabTo(page, control) {
@@ -102,7 +113,7 @@ test('Tab and Enter open the post title link with the applied list filters', asy
 });
 
 test('the post title supports a modified click, and row and view actions stay separate', async t => {
-	const { context, page, requests } = await setup(t);
+	const { page, requests } = await setup(t);
 	await page.goto(origin + postListPath);
 	const row = postRow(page);
 	await row.waitFor();
@@ -115,11 +126,22 @@ test('the post title supports a modified click, and row and view actions stay se
 	await dialog.waitFor({ state: 'hidden' });
 	const link = editLink(page);
 	await link.waitFor({ timeout: 2000 });
-	const [editorTab] = await Promise.all([
-		context.waitForEvent('page', { timeout: 5000 }),
+	const editorPath = '/api/v1/admin/blog/posts/101';
+	const [editorTab, detail] = await Promise.all([
+		page.context().waitForEvent('page', { timeout: 5000 }).then(async popup => {
+			await popup.bringToFront();
+			await expectEditor(popup);
+			return popup;
+		}),
+		page.context().waitForEvent('response', {
+			predicate: response => new URL(response.url()).pathname === editorPath,
+			timeout: 30000,
+		}),
 		link.click({ modifiers: ['ControlOrMeta'] }),
 	]);
-	await expectEditor(editorTab);
+	assert.equal(detail.frame().page(), editorTab);
+	assert.equal(detail.status(), 200);
+	assert.equal(await detail.finished(), null);
 	assert.equal(page.url(), origin + postListPath);
 	await editorTab.close();
 
