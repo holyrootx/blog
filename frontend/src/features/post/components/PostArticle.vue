@@ -187,7 +187,7 @@ onBeforeUnmount(() => {
 				<span>조회 {{ post.views }}</span>
 			</div>
 
-			<h1 class="post-article__title">{{ post.title }}</h1>
+			<h1 class="post-article__title" tabindex="-1">{{ post.title }}</h1>
 			<p class="post-article__excerpt">{{ post.excerpt }}</p>
 
 			<div class="post-author" :aria-busy="authorLoading">
