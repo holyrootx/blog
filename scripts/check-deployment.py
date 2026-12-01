@@ -184,13 +184,14 @@ def verify(backend, public, revision=None, index_file=None):
         expected.assets = [(kind, url) for kind, url in expected.assets
                            if kind != "script" or same_origin(url, public)]
     check_index_assets(expected, actual, public)
-    script_url = next((url for kind, url in actual.assets
-                       if kind == "script" and same_origin(url, public)), None)
-    if not script_url:
+    script_urls = dict.fromkeys(url for kind, url in actual.assets
+                                if kind == "script" and same_origin(url, public))
+    if not script_urls:
         raise ValueError("Public index does not reference a same-origin application script")
-    javascript, content_type = fetch(script_url)
-    if not javascript or not any(kind in content_type for kind in ("javascript", "ecmascript")):
-        raise ValueError("Public application script is missing or returned the SPA fallback")
+    for url in script_urls:
+        javascript, content_type = fetch(url)
+        if not javascript or not any(kind in content_type for kind in ("javascript", "ecmascript")):
+            raise ValueError("Public application script is missing or returned the SPA fallback")
     if revision:
         marker = read_json(f"{public}/deployment.json?deployment_check={nonce}")
         if marker.get("revision") != revision:
