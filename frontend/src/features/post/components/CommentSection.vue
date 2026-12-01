@@ -82,6 +82,7 @@ onBeforeUnmount(() => { mutationActive = false; mutationIdentity = null; });
 const composer = ref(null);
 const replyInput = ref(null);
 const signinBox = ref(null);
+const targetStatus = ref(null);
 const showBottomAd = false;
 const commentPlaceholder = computed(() => props.comments.placeholder ?? '');
 const commentMaxLength = computed(() => props.comments.maxLength ?? 1000);
@@ -94,7 +95,7 @@ const {
 });
 const { targetLoading, targetMessage, targetRetryable, retryTarget } = useCommentTarget({
 	postId: toRef(props, 'postId'), initialLoading: toRef(props, 'initialLoading'),
-	comments: toRef(props, 'comments'), mergeTarget, clearTarget, pauseAutoLoad, resumeAutoLoad,
+	comments: toRef(props, 'comments'), targetStatus, mergeTarget, clearTarget, pauseAutoLoad, resumeAutoLoad,
 });
 const {
 	submitting,
@@ -282,10 +283,10 @@ watch(() => props.comments, () => { replyTargetId.value = null; });
 		</div>
 		<p v-if="refreshing" class="comments__note" role="status">댓글을 새로 불러오는 중…</p>
 
-		<p v-if="targetLoading" class="comments__note" role="status">알림의 댓글을 찾고 있습니다.</p>
-		<div v-else-if="targetMessage" role="status">
-			<p class="comment-reaction__error">{{ targetMessage }}</p>
-			<button v-if="targetRetryable" type="button" class="ui-button" @click="retryTarget">다시 시도</button>
+		<div v-if="targetLoading || targetMessage" ref="targetStatus" role="status" tabindex="-1">
+			<p v-if="targetLoading" class="comments__note">알림의 댓글을 찾고 있습니다.</p>
+			<p v-else class="comment-reaction__error">{{ targetMessage }}</p>
+			<button v-if="targetRetryable" type="button" class="ui-button" :aria-disabled="targetLoading" @click="retryTarget">다시 시도</button>
 		</div>
 
 		<div v-if="initialLoading" class="comments__initial-skeleton" aria-hidden="true">
@@ -337,6 +338,7 @@ watch(() => props.comments, () => { replyTargetId.value = null; });
 				v-for="comment in items"
 				:id="`comment-${comment.id}`"
 				:key="comment.id"
+				tabindex="-1"
 				class="comment"
 			>
 				<div class="comment__main">
@@ -405,6 +407,7 @@ watch(() => props.comments, () => { replyTargetId.value = null; });
 						v-for="reply in comment.replies"
 						:id="`comment-${reply.id}`"
 						:key="reply.id"
+						tabindex="-1"
 						class="reply"
 					>
 						<span
