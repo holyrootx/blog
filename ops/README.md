@@ -86,8 +86,17 @@ backup_dir="$app_root/releases/$release_id/rollback"
 test -f "$backup_dir/app.jar"
 test -f "$backup_dir/frontend/index.html"
 revision_args=()
-if [[ -f "$backup_dir/frontend/deployment.json" ]]; then
-  previous_revision=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "$backup_dir/frontend/deployment.json")
+marker="$backup_dir/frontend/deployment.json"
+if [[ -e "$marker" || -L "$marker" ]]; then
+  test -f "$marker"
+  previous_revision=$(python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as marker:
+    revision = json.load(marker)["revision"]
+if not isinstance(revision, str) or not revision.isprintable() or revision != revision.strip():
+    sys.exit(1)
+print(revision)
+' "$marker")
   test -n "$previous_revision"
   revision_args=(--revision "$previous_revision")
 fi
@@ -105,7 +114,7 @@ sudo systemctl status blog-backend --no-pager
 )
 ```
 
-괄호 안의 subshell이 끝나면 복구 잠금도 해제된다. 이전 버전의 `deployment.json`이 있으면 그 revision까지 검사하고, 최초 전환처럼 없으면 이전 index의 앱 자산 참조로 확인한다. 이 수동 절차는 release의 상태 파일이나 `current-release` 기록을 자동 수정하지 않는다. 복구 결과와 실제 설치 revision을 확인한 뒤 운영 기록을 맞춘다.
+괄호 안의 subshell이 끝나면 복구 잠금도 해제된다. 이전 버전의 `deployment.json`이 있으면 그 revision까지 검사하고, 최초 전환처럼 없으면 이전 index의 앱 자산 참조로 확인한다. 자동 복구에서 파일은 있지만 revision을 읽을 수 없으면 이전 파일 복원과 index 검사를 진행하고 `ROLLBACK_FAILED`를 기록한다. 이때 보관된 마커와 실제 서비스 버전을 대조한다. 이 수동 절차는 release의 상태 파일이나 `current-release` 기록을 자동 수정하지 않는다. 복구 결과와 실제 설치 revision을 확인한 뒤 운영 기록을 맞춘다.
 
 새 스키마와 신규 행을 이전 JAR가 처리할 수 없으면 파일 복구만으로 안전하지 않다. 첫 적용 전에 복원 DB에서 이전 JAR의 기동·조회·이력 처리를 검증하여 호환 가능한 이전 산출물을 준비한다. DB 복원은 쓰기를 멈춘 상태에서 별도 승인·복구 지점/데이터 손실 검토가 필요하다.
 
