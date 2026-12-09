@@ -61,7 +61,6 @@ const { loading, loadError, load: requestImages } = useAdminListRequest({
 		unusedBytes.value = result.unusedBytes;
 		totalElements.value = result.totalElements;
 		totalPages.value = result.totalPages;
-		selectedIds.value = [];
 	},
 	errorMessage: (error) => error?.message ?? '이미지를 불러오지 못했습니다.',
 });
@@ -80,6 +79,9 @@ const selectedInDrafts = computed(() => selected.value
 onMounted(load);
 
 function load() {
+	images.value = [];
+	selectedIds.value = [];
+	confirmOpen.value = false;
 	draftUsers.value = collectDraftImageUrls();
 	return requestImages({
 		onlyUnused: filter.value === 'UNUSED',
