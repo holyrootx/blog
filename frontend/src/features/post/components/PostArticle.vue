@@ -14,7 +14,7 @@ const showTags = false;
 const showSecondaryActions = false;
 
 // 댓글 칸은 이 컴포넌트 밖에 있다. 직접 건드리지 않고 부모에게 넘긴다
-const emit = defineEmits(['focus-comments', 'reaction-changed']);
+const emit = defineEmits(['focus-comments', 'reaction-changed', 'retry-adjacent']);
 
 const props = defineProps({
 	post: {
@@ -32,6 +32,10 @@ const props = defineProps({
 	adjacentPosts: {
 		type: Object,
 		required: true,
+	},
+	adjacentState: {
+		type: String,
+		default: 'idle',
 	},
 	authorLoading: {
 		type: Boolean,
@@ -287,6 +291,15 @@ onBeforeUnmount(() => {
 			<span v-if="showSecondaryActions" class="post-reactions__links">저장 · 링크 복사</span>
 		</div>
 
+		<div v-if="adjacentState !== 'idle'" :aria-busy="adjacentState === 'retrying'">
+			<p role="alert">이전·다음 글을 불러오지 못했습니다.</p>
+			<button
+				type="button"
+				class="ui-button"
+				:disabled="adjacentState === 'retrying'"
+				@click="emit('retry-adjacent')"
+			>이전·다음 글 다시 시도</button>
+		</div>
 		<nav v-if="adjacentPosts.prev || adjacentPosts.next" class="post-nav" aria-label="이전 글, 다음 글">
 			<RouterLink
 				v-if="adjacentPosts.prev"
