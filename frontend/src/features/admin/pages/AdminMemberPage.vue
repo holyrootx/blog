@@ -55,8 +55,7 @@ const { loading, loadError, load: requestMembers } = useAdminListRequest({
 		members.value = [];
 	},
 });
-const actionTarget = ref(null);
-const action = ref('');
+const actionDialog = ref(null);
 const actionPending = ref(false);
 const actionError = ref('');
 
@@ -85,7 +84,7 @@ async function loadStatusNames() {
 }
 
 const confirmText = computed(() => {
-	if (action.value === 'suspend') {
+	if (actionDialog.value?.action === 'suspend') {
 		return {
 			title: '이 회원을 정지할까요?',
 			description: '정지된 회원은 다시 로그인하거나 댓글·반응을 남길 수 없습니다.',
@@ -134,13 +133,13 @@ function reset() {
 }
 
 function askAction(nextAction, member) {
-	action.value = nextAction;
-	actionTarget.value = member;
+	actionDialog.value = { action: nextAction, member };
 	actionError.value = '';
 }
 
 async function runAction() {
-	if (!actionTarget.value || actionPending.value) {
+	const submitted = actionDialog.value;
+	if (!submitted || actionPending.value) {
 		return;
 	}
 
@@ -148,18 +147,22 @@ async function runAction() {
 	actionError.value = '';
 
 	try {
-		if (action.value === 'suspend') {
-			await suspendAdminMember(actionTarget.value.id);
+		if (submitted.action === 'suspend') {
+			await suspendAdminMember(submitted.member.id);
 			notifySuccess('회원을 정지했습니다.');
 		} else {
-			await unsuspendAdminMember(actionTarget.value.id);
+			await unsuspendAdminMember(submitted.member.id);
 			notifySuccess('회원 정지를 해제했습니다.');
 		}
 
-		actionTarget.value = null;
+		if (actionDialog.value === submitted) {
+			actionDialog.value = null;
+		}
 		await reload();
 	} catch (error) {
-		actionError.value = error?.message ?? '회원 상태를 변경하지 못했습니다.';
+		if (actionDialog.value === submitted) {
+			actionError.value = error?.message ?? '회원 상태를 변경하지 못했습니다.';
+		}
 	} finally {
 		actionPending.value = false;
 	}
@@ -299,15 +302,15 @@ onMounted(() => {
 
 		<BaseModal
 			variant="admin"
-			:open="actionTarget !== null"
+			:open="actionDialog !== null"
 			:title="confirmText.title"
 			:description="confirmText.description"
 			size="small"
-			@close="actionTarget = null"
+			@close="actionDialog = null"
 		>
 			<p class="admin-member__confirm">
-				<strong>{{ actionTarget?.nickname }}</strong>
-				<span>{{ actionTarget?.email || '이메일 미제공' }}</span>
+				<strong>{{ actionDialog?.member.nickname }}</strong>
+				<span>{{ actionDialog?.member.email || '이메일 미제공' }}</span>
 			</p>
 
 			<p v-if="actionError" class="admin-form-error">{{ actionError }}</p>
@@ -315,14 +318,14 @@ onMounted(() => {
 			<template #footer>
 				<button
 					class="admin-button"
-					:class="action === 'suspend' ? 'admin-button--danger' : 'admin-button--solid'"
+					:class="actionDialog?.action === 'suspend' ? 'admin-button--danger' : 'admin-button--solid'"
 					type="button"
 					:disabled="actionPending"
 					@click="runAction"
 				>
 					{{ actionPending ? '처리 중…' : confirmText.button }}
 				</button>
-				<button class="admin-button admin-button--ghost" type="button" @click="actionTarget = null">
+				<button class="admin-button admin-button--ghost" type="button" @click="actionDialog = null">
 					취소
 				</button>
 			</template>
