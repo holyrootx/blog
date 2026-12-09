@@ -82,14 +82,8 @@ export function applyMarkdownShortcut(block) {
 	return false;
 }
 
-/**
- * 이어진 번호 목록 안에서 몇 번째인지. 문서 전체 순번이 아니다.
- * 같은 깊이의 형제만 센다 — 사이에 낀 하위 항목은 건너뛰고, 부모(더 얕은 항목)를 만나면 멈춘다.
- */
-export function orderedNumberAt(blocks, index) {
-	const level = blocks[index]?.indent ?? 0;
-	let number = 1;
-
+/** 하위 목록을 건너뛴 바로 앞 형제. 다른 종류의 목록이나 문단을 만나면 번호가 끊긴다. */
+export function previousOrderedSiblingIndex(blocks, index, level) {
 	for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
 		const block = blocks[cursor];
 		const depth = block.indent ?? 0;
@@ -97,18 +91,21 @@ export function orderedNumberAt(blocks, index) {
 		if (!isListType(block.type) || depth < level) {
 			break;
 		}
-
-		if (depth > level) {
-			continue;
+		if (depth === level) {
+			return block.type === 'ordered' ? cursor : -1;
 		}
-
-		if (block.type !== 'ordered') {
-			break;
-		}
-
-		number += 1;
 	}
+	return -1;
+}
 
+export function orderedNumberAt(blocks, index) {
+	const level = blocks[index]?.indent ?? 0;
+	let number = 1;
+	let sibling = previousOrderedSiblingIndex(blocks, index, level);
+	while (sibling >= 0) {
+		number += 1;
+		sibling = previousOrderedSiblingIndex(blocks, sibling, level);
+	}
 	return number;
 }
 
