@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
-from io import BytesIO
+from io import BytesIO, StringIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 from urllib.parse import urlsplit
@@ -35,12 +35,13 @@ class SmokeTest(unittest.TestCase):
         self.temp.cleanup()
 
     def responses(self, revision="current", database_ok=True, script_type="application/javascript"):
+        marker = [] if revision is None else [(json.dumps({"revision": revision}).encode(), "application/json")]
         return [
             (json.dumps({"success": True, "data": {"status": "ok"}}).encode(), "application/json"),
             (json.dumps({"success": database_ok, "data": {"items": []}}).encode(), "application/json"),
             (self.INDEX, "text/html"),
             (b"window.ready = true", script_type),
-            (json.dumps({"revision": revision}).encode(), "application/json"),
+            *marker,
             (json.dumps({"success": True, "data": {"items": []}}).encode(), "application/json"),
             (b"Not found", "text/html"),
             (self.INDEX, "text/html"),
@@ -49,6 +50,36 @@ class SmokeTest(unittest.TestCase):
     def test_matching_release_passes(self):
         with patch.object(SMOKE, "fetch", side_effect=self.responses()):
             SMOKE.verify("http://backend", "https://public", "current", self.index)
+
+    def run_cli(self, *revision_args, marker, fails=False):
+        argv = ["check-deployment.py", "--backend", "http://backend", "--public", "https://public",
+                "--index-file", str(self.index), "--attempts", "1", *revision_args]
+        with (patch("sys.argv", argv), patch("sys.stdout", new_callable=StringIO) as stdout,
+              patch.object(SMOKE, "fetch", side_effect=self.responses(revision=marker)) as fetch):
+            if fails:
+                with self.assertRaisesRegex(SystemExit, "Deployment smoke checks did not pass"):
+                    SMOKE.main()
+            else:
+                SMOKE.main()
+        urls = [call.args[0].partition("?")[0] for call in fetch.call_args_list]
+        return stdout.getvalue(), [url for url in urls if urlsplit(url).path == "/deployment.json"]
+
+    def test_cli_without_revision_reports_skipped_and_does_not_fetch_marker(self):
+        output, markers = self.run_cli(marker=None)
+        self.assertEqual(markers, [])
+        self.assertEqual(output.splitlines(), ["Deployment smoke checks passed.",
+                                               "Public revision not checked (no expected revision supplied)."])
+
+    def test_cli_matching_revision_reports_match(self):
+        output, markers = self.run_cli("--revision", "current", marker="current")
+        self.assertEqual(markers, ["https://public/deployment.json"])
+        self.assertEqual(output.splitlines(), ["Deployment smoke checks passed.", "Public revision matched."])
+
+    def test_cli_revision_mismatch_fails_without_success_message(self):
+        output, markers = self.run_cli("--revision", "current", marker="old", fails=True)
+        self.assertEqual(markers, ["https://public/deployment.json"])
+        self.assertNotIn("passed", output.lower())
+        self.assertNotIn("matched", output.lower())
 
     def test_requests_identify_checker_and_bypass_cache(self):
         with patch.object(SMOKE, "urlopen") as opener:
