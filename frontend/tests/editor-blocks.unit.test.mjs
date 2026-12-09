@@ -5,7 +5,7 @@ import {
 	createBlock, firstImageUrlOf, insertPoint, moveBlockRange, normalizeIndents, subtreeEnd, toEditorBlocks, toMarkdown,
 } from '../src/features/admin/data/postEditorBlocks.js';
 import { collectDraftImageUrls } from '../src/features/admin/data/postDraftImages.js';
-import { applyMarkdownShortcut, orderedLabel } from '../src/features/admin/data/postEditorShortcuts.js';
+import { applyMarkdownShortcut, orderedLabel, orderedNumberAt } from '../src/features/admin/data/postEditorShortcuts.js';
 import { toPostBody } from '../src/shared/post/postContentMapper.js';
 
 const shape = blocks => blocks.map(block => `${block.type}@${block.indent}${block.type === 'todo' ? (block.checked ? '[x]' : '[ ]') : ''}:${block.text}`);
@@ -98,6 +98,27 @@ test('예전처럼 한 단계뿐인 목록은 열었다 저장해도 원문 그�
 	const flat = '- 하나\n- 둘\n\n1. 첫째\n2. 둘째';
 	assert.equal(toMarkdown(toEditorBlocks(flat)), flat);
 });
+
+for (const { name, lists, numbers, groups } of [
+	{ name: '빈 줄로 나뉜', lists: '1. 준비 단계\n\n1. 확인 단계', numbers: [1, 1], groups: [['준비 단계'], ['확인 단계']] },
+	{ name: '이어진', lists: '1. 준비 단계\n2. 확인 단계', numbers: [1, 2], groups: [['준비 단계', '확인 단계']] },
+]) {
+	test(`${name} 번호 목록은 뒤 문단만 수정해도 편집 번호와 공개 목록 구분이 유지된다`, () => {
+		const blocks = toEditorBlocks(`${lists}\n\n안내 초안`);
+		const editorNumbers = blocks.flatMap((block, index) => block.type === 'ordered' ? [orderedNumberAt(blocks, index)] : []);
+		assert.deepEqual(editorNumbers, numbers);
+		assert.equal(toMarkdown(blocks), `${lists}\n\n안내 초안`);
+
+		const paragraph = blocks.at(-1);
+		assert.equal(paragraph.type, 'paragraph');
+		paragraph.text = '안내 확정';
+		const saved = toMarkdown(blocks);
+		assert.equal(saved, `${lists}\n\n안내 확정`);
+		const publicLists = toPostBody(saved).filter(block => block.type === 'list');
+		assert.ok(publicLists.every(list => list.ordered));
+		assert.deepEqual(publicLists.map(list => list.items.map(item => item.inline[0].text)), groups);
+	});
+}
 
 test('[] · [ ] · [x] 를 치면 할 일이 된다. 글머리 목록 안에서 쳐도 된다', () => {
 	const cases = [

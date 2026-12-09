@@ -15,7 +15,7 @@ import {
 	parseImageLine,
 	parseImageTitle,
 } from '../../../shared/post/postImageMarkdown.js';
-import { isListType, orderedNumberAt } from './postEditorShortcuts.js';
+import { isListType, orderedNumberAt, previousOrderedSiblingIndex } from './postEditorShortcuts.js';
 import { DETAILS_OPEN, readDetails } from '../../../shared/post/postDetailsMarkdown.js';
 import { isTableStart, readTable, writeTable } from '../../../shared/post/postTableMarkdown.js';
 
@@ -402,6 +402,10 @@ export function toEditorBlocks(markdown) {
 		const ordered = lead.match(/^\d+\.\s(.*)$/);
 		if (ordered) {
 			flushParagraph();
+			// 원문의 빈 줄은 앞 번호 목록을 끝낸다. 블록으로 남겨야 다른 문단을 고쳐도 두 목록이 합쳐지지 않는다.
+			if (index > 0 && !lines[index - 1].trim() && previousOrderedSiblingIndex(blocks, blocks.length, 0) >= 0) {
+				blocks.push(createBlock('paragraph', { orderedListSeparator: true }));
+			}
 			blocks.push(createBlock('ordered', { indent: listLevel(line), text: ordered[1] }));
 			continue;
 		}
@@ -469,6 +473,10 @@ export function toMarkdown(blocks) {
 				return piece.text;
 			}
 
+			if (isEmptyOrderedListSeparator(previous.block) || isEmptyOrderedListSeparator(piece.block)) {
+				return '\n' + piece.text;
+			}
+
 			// 목록끼리는 한 줄만 띄운다. 두 줄 띄우면 마크다운에서 목록이 끊긴다.
 			// 하위 항목이나 같은 종류(글머리·할 일은 같은 "-" 목록)면 이어 붙인다
 			const both = isListType(previous.block.type) && isListType(piece.block.type);
@@ -478,6 +486,11 @@ export function toMarkdown(blocks) {
 			return (both && (nested || sameKind) ? '\n' : '\n\n') + piece.text;
 		})
 		.join('');
+}
+
+// 구분용 빈 줄의 양쪽에는 개행 하나씩만 쓴다. 그 자리에 글을 쓰면 일반 문단으로 저장한다.
+function isEmptyOrderedListSeparator(block) {
+	return block.orderedListSeparator && block.type === 'paragraph' && block.text === '';
 }
 
 function serialize(block, orderedCount) {
