@@ -264,7 +264,6 @@ function focusCommentInput() {
 	composer.value?.focus({ preventScroll: true });
 }
 defineExpose({ focusCommentInput });
-watch(() => props.comments, () => { replyTargetId.value = null; });
 </script>
 
 <template>
