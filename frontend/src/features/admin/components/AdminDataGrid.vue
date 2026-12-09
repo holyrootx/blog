@@ -1,5 +1,5 @@
 <script setup>
-import { computed } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 // 표. columns 로 열을 정의하고, 특별한 셀은 #cell-{key} 슬롯으로 갈아끼운다.
 const props = defineProps({
@@ -73,6 +73,60 @@ const state = computed(() => {
 	return 'rows';
 });
 
+// '다시 시도'를 누르면 오류 행이 뼈대 행으로 바뀌면서 누른 버튼이 사라지고 초점이 body 로 떨어진다.
+// 그대로 두면 다시 실패했을 때 같은 버튼까지 처음부터 다시 옮겨 가야 한다.
+// 표 자신의 전환으로 초점을 잃은 경우에만 기다리는 동안 표가 초점을 맡고, 다시 실패하면 새 버튼으로 돌려준다.
+// 그사이 사용자가 옮긴 초점이나 닫혀서 사라진 표에는 손대지 않는다.
+const tableRef = ref(null);
+const retryButtonRef = ref(null);
+const isTableHoldingFocus = ref(false);
+let isRetryFocusPending = false;
+
+function isFocusLost() {
+	return document.activeElement === null || document.activeElement === document.body;
+}
+
+async function retry(event) {
+	isRetryFocusPending = document.activeElement === event.currentTarget;
+	emit('retry');
+	await nextTick();
+	// 재시도가 조회로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (state.value !== 'loading') {
+		isRetryFocusPending = false;
+	}
+}
+
+function releaseTableFocus() {
+	isTableHoldingFocus.value = false;
+}
+
+watch(state, async (next) => {
+	if (!isRetryFocusPending) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLost()) {
+			isRetryFocusPending = false;
+			return;
+		}
+		isTableHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLost()) {
+			tableRef.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 표가 사라졌으면 임시 초점 자리를 남기지 않는다
+		if (!tableRef.value || document.activeElement !== tableRef.value) {
+			isTableHoldingFocus.value = false;
+			isRetryFocusPending = false;
+		}
+		return;
+	}
+	isRetryFocusPending = false;
+	if (next === 'error' && tableRef.value && document.activeElement === tableRef.value) {
+		retryButtonRef.value?.focus({ preventScroll: true });
+	}
+}, { flush: 'post' });
+
 const messageColspan = computed(() => props.columns.length + (props.selectable ? 1 : 0));
 
 const pageKeys = computed(() => props.rows.map((row) => row[props.rowKey]));
@@ -128,9 +182,12 @@ function onRowClick(row) {
 <template>
 	<div class="admin-grid">
 		<table
+			ref="tableRef"
 			class="admin-grid__table"
 			:class="{ 'admin-grid__table--clickable': rowClickable }"
 			:style="minWidth ? { minWidth } : undefined"
+			:tabindex="isTableHoldingFocus ? -1 : undefined"
+			@blur="releaseTableFocus"
 		>
 			<colgroup>
 				<col v-if="selectable" style="width: 46px" />
@@ -175,7 +232,7 @@ function onRowClick(row) {
 						<div class="admin-grid__error">
 							<span class="admin-grid__error-icon" aria-hidden="true">!</span>
 							<span>{{ errorText }}</span>
-							<button class="admin-grid__retry" type="button" @click="emit('retry')">
+							<button ref="retryButtonRef" class="admin-grid__retry" type="button" @click="retry">
 								다시 시도
 							</button>
 						</div>
