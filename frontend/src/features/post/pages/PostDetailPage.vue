@@ -82,6 +82,7 @@ const EMPTY_AUTHOR = {
 const author = computed(() => mergeDefined(EMPTY_AUTHOR, blogProfile.value));
 const notFound = ref(false);
 const postLoadError = ref(false);
+const adjacentState = ref('idle');
 const retryAttempt = ref(null);
 const retryButton = ref(null);
 const articleMain = ref(null);
@@ -127,6 +128,7 @@ function loadPostPage(postId, { retry = false } = {}) {
 	const requestedPostId = String(postId);
 	const requestedGeneration = ++postPageGeneration;
 	activityReady.value = false;
+	adjacentState.value = 'idle';
 
 	restart();
 	notFound.value = false;
@@ -195,13 +197,7 @@ function loadPostPage(postId, { retry = false } = {}) {
 			}
 		},
 	});
-	load('adjacent', {
-		cacheKey: `post:${requestedPostId}:adjacent`,
-		request: () => getAdjacentPosts(postId),
-		apply: (adjacentPosts) => {
-			detail.adjacentPosts = adjacentPosts;
-		},
-	});
+	loadAdjacentPosts(postId);
 	load('related', {
 		cacheKey: `post:${requestedPostId}:related`,
 		request: () => getRelatedPosts(postId),
@@ -212,6 +208,32 @@ function loadPostPage(postId, { retry = false } = {}) {
 	// 댓글은 들고 있지 않는다. 쓰고 지우는 자리라 전에 받은 목록을 먼저 보이면 지운 댓글이 잠깐 되살아난다
 	loadComments(postId);
 	return postRequest;
+}
+
+function loadAdjacentPosts(postId) {
+	return load('adjacent', {
+		cacheKey: `post:${postId}:adjacent`,
+		request: () => getAdjacentPosts(postId),
+		apply: (adjacentPosts) => {
+			detail.adjacentPosts = adjacentPosts;
+		},
+		onError: () => {
+			adjacentState.value = 'failed';
+		},
+	});
+}
+
+async function retryAdjacentPosts() {
+	if (adjacentState.value !== 'failed') {
+		return;
+	}
+
+	const generation = postPageGeneration;
+	adjacentState.value = 'retrying';
+	await loadAdjacentPosts(route.params.id);
+	if (generation === postPageGeneration && adjacentState.value === 'retrying') {
+		adjacentState.value = 'idle';
+	}
 }
 
 async function retryPost() {
@@ -310,10 +332,12 @@ function applyPostReaction(reaction) {
 						v-else
 						@focus-comments="commentSection?.focusCommentInput()"
 						@reaction-changed="applyPostReaction"
+							@retry-adjacent="retryAdjacentPosts"
 						:post="detail.post"
 						:author="author"
 						:body="detail.body"
 						:adjacent-posts="detail.adjacentPosts"
+							:adjacent-state="adjacentState"
 						:author-loading="blogProfileLoading"
 					/>
 

@@ -84,6 +84,96 @@ async function setup(t, width) {
 	return { page, reads, hold, finish, open, navigate, settle };
 }
 
+const adjacentRetry = page => page.getByRole('button', { name: '이전·다음 글 다시 시도', exact: true });
+const adjacentError = page => page.getByRole('alert').filter({ hasText: '이전·다음 글을 불러오지 못했습니다.' });
+const adjacentNav = page => page.getByRole('navigation', { name: '이전 글, 다음 글', exact: true });
+const noNeighbors = { previousPost: null, nextPost: null };
+
+test('adjacent retry after repeated failures fetches only the neighbors and opens the returned post', async t => {
+	const { page, reads, hold, finish, open } = await setup(t, 1280);
+	const body = `${apiBase}/1`;
+	const adjacent = `${body}/adjacent`;
+	const initial = hold(adjacent);
+	await open(1);
+	await heading(page, 1).waitFor();
+	await finish(await initial(), null, 503);
+	await adjacentError(page).waitFor();
+	assert.equal(await adjacentNav(page).count(), 0);
+	assert.equal(await page.getByText('글 1 본문', { exact: true }).isVisible(), true);
+
+	const failedRetry = hold(adjacent);
+	await adjacentRetry(page).click();
+	const held = await failedRetry();
+	assert.equal(await adjacentRetry(page).isDisabled(), true);
+	await adjacentRetry(page).evaluate(button => button.click());
+	await finish(held, null, 503);
+	await adjacentError(page).waitFor();
+	assert.equal(await adjacentRetry(page).isEnabled(), true);
+
+	const successfulRetry = hold(adjacent);
+	await adjacentRetry(page).click();
+	await finish(await successfulRetry(), { previousPost: null, nextPost: post(2) });
+	const link = adjacentNav(page).getByRole('link', { name: /다음 글.*검증 글 2/ });
+	assert.equal(await link.getAttribute('href'), '/posts/2');
+	assert.equal(await adjacentError(page).count(), 0);
+	assert.equal(await adjacentRetry(page).count(), 0);
+	assert.equal(reads.filter(path => path === body).length, 1);
+	assert.equal(reads.filter(path => path === adjacent).length, 3);
+
+	await link.click();
+	await page.waitForURL('**/posts/2');
+	await heading(page, 2).waitFor();
+	assert.equal(await page.getByText('글 2 본문', { exact: true }).isVisible(), true);
+});
+
+for (const retried of [false, true]) {
+	test(`adjacent empty success ${retried ? 'after retry' : 'on first visit'} keeps the article without navigation or retry`, async t => {
+		const { page, reads, hold, finish, open } = await setup(t, 390);
+		const body = `${apiBase}/1`;
+		const adjacent = `${body}/adjacent`;
+		let request = hold(adjacent);
+		await open(1);
+		await heading(page, 1).waitFor();
+		if (retried) {
+			await finish(await request(), null, 503);
+			await adjacentError(page).waitFor();
+			request = hold(adjacent);
+			await adjacentRetry(page).click();
+		}
+		await finish(await request(), noNeighbors);
+		assert.equal(await page.getByText('글 1 본문', { exact: true }).isVisible(), true);
+		assert.equal(await adjacentNav(page).count(), 0);
+		assert.equal(await adjacentError(page).count(), 0);
+		assert.equal(await adjacentRetry(page).count(), 0);
+		assert.equal(reads.filter(path => path === body).length, 1);
+		assert.equal(reads.filter(path => path === adjacent).length, retried ? 2 : 1);
+	});
+}
+
+test('a late adjacent retry keeps the next article and its cached navigation intact', async t => {
+	const { page, hold, finish, open, navigate } = await setup(t, 1280);
+	await open(2);
+	const previous = adjacentNav(page).getByRole('link', { name: /이전 글.*검증 글 1/ });
+	await previous.waitFor();
+	const first = hold(`${apiBase}/1/adjacent`);
+	await previous.click();
+	await heading(page, 1).waitFor();
+	await finish(await first(), null, 503);
+	const retry = hold(`${apiBase}/1/adjacent`);
+	await adjacentRetry(page).click();
+	const late = await retry();
+
+	const refresh = hold(`${apiBase}/2/adjacent`);
+	await navigate(2);
+	await heading(page, 2).waitFor();
+	await finish(await refresh(), null, 503);
+	await adjacentError(page).waitFor();
+	await finish(late, { previousPost: null, nextPost: post(91) });
+	assert.equal(await adjacentRetry(page).isEnabled(), true);
+	assert.equal(await previous.getAttribute('href'), '/posts/1');
+	assert.equal(await adjacentNav(page).getByRole('link', { name: /검증 글 91/ }).count(), 0);
+});
+
 for (const width of [1280, 390]) {
 	test(`${width}px related cards load before the next article and only link to its known category`, async t => {
 		const { page, hold, finish, open } = await setup(t, width);
