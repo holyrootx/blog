@@ -213,6 +213,12 @@ test('pointer navigation and history keep native focus, and a cached keyboard pa
 	assert.ok(await hasFocus(first));
 });
 
+/** 첫 조회가 실패하면 실패 안내만 보인다. 조회에 성공해 비었을 때의 문구가 함께 나오면 독자는 글이 없다고 오해한다 */
+async function expectFailureOnly(emptyCopy) {
+	assert.equal((await list().getByRole('alert').textContent()).trim(), '글을 불러오지 못했습니다.');
+	assert.equal(await list().getByText(emptyCopy, { exact: true }).count(), 0);
+}
+
 async function expectEmpty(keyword) {
 	await list().getByText(`‘${keyword}’ 검색 결과가 없습니다.`, { exact: true }).waitFor();
 	assert.equal(await list().getAttribute('aria-busy'), 'false');
@@ -277,6 +283,7 @@ test('a failed later page only offers retry until a successful response establis
 	await finish(await initial, null, 503);
 	const retry = list().getByRole('button', { name: '다시 시도', exact: true });
 	await retry.waitFor();
+	await expectFailureOnly('‘missing’ 검색 결과가 없습니다.');
 	const link = list().getByRole('link', { name: '마지막 1쪽으로 가기', exact: true });
 	assert.equal(await link.count(), 0);
 	assert.equal(heldRecommendations.length, 0);
@@ -287,6 +294,22 @@ test('a failed later page only offers retry until a successful response establis
 	assert.equal(await retry.count(), 0);
 	assert.equal(heldRecommendations.length, 0);
 	assert.equal(new URL(page.url()).searchParams.get('page'), '2');
+});
+
+test('a failed first list shows only the failure until a successful empty response says there are no posts', async () => {
+	const initial = holdNextList('');
+	await page.goto(`${server.resolvedUrls.local[0]}posts`);
+	await finish(await initial, null, 503);
+	const retry = list().getByRole('button', { name: '다시 시도', exact: true });
+	await retry.waitFor();
+	await expectFailureOnly('아직 글이 없습니다.');
+
+	const retryResponse = holdNextList('');
+	await retry.click();
+	await finish(await retryResponse, emptyResult);
+	await list().getByText('아직 글이 없습니다.', { exact: true }).waitFor();
+	assert.equal(await list().getByRole('alert').count(), 0);
+	assert.equal(await retry.count(), 0);
 });
 
 test('an older search cannot show a last-page link over the current results', async () => {
