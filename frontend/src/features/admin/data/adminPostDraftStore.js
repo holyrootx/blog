@@ -11,7 +11,7 @@ const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * A의 스냅샷이 B로 덮여 사라진다.
  */
 export function savePostDraft(key, form, baseUpdatedAt = null) {
-	write(KEY_PREFIX + key, {
+	return write(KEY_PREFIX + key, {
 		form,
 		savedAt: new Date().toISOString(),
 		// 이 스냅샷이 어느 서버 값을 기준으로 만들어졌는지
@@ -61,9 +61,11 @@ export function cleanUpPostDrafts() {
 function write(key, value) {
 	try {
 		localStorage.setItem(key, JSON.stringify(value));
+		return true;
 	} catch (error) {
 		// 용량 초과나 사생활 보호 모드. 보관에 실패해도 글쓰기는 계속돼야 한다
 		console.warn(error);
+		return false;
 	}
 }
 
