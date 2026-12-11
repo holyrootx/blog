@@ -49,14 +49,13 @@ export function scrollToHash(to, from, savedPosition) {
 }
 
 /**
- * 댓글은 캐시하지 않아서, 글로 돌아오면 본문은 바로 그려져도 댓글은 고정 높이 스켈레톤부터 그린다.
- * 보던 자리가 댓글이나 그 아래였다면 그 높이로는 같은 자리를 만들 수 없으니 첫 댓글 목록이 그려진 뒤 돌려놓는다.
- * 본문까지 다시 받는 경우(첫 진입, 캐시에서 밀려난 글)는 다루지 않고 전처럼 바로 돌려놓는다.
+ * 댓글과 방명록은 캐시하지 않아서, 돌아오면 그 목록은 고정 높이 스켈레톤부터 그린다.
+ * 보던 자리가 목록이나 그 아래였다면 그 높이로는 같은 자리를 만들 수 없으니 첫 목록이 그려진 뒤 돌려놓는다.
+ * 글 본문까지 다시 받는 경우(첫 진입, 캐시에서 밀려난 글)는 다루지 않고 전처럼 바로 돌려놓는다.
  */
 function restoreSavedPosition(to, savedPosition, generation) {
-	const skeleton = to.name === 'post-detail' && !to.hash && !document.querySelector('.post-article--skeleton')
-		? document.querySelector('.comments__initial-skeleton') : null;
-	if (!skeleton || !needsFirstComments(skeleton, savedPosition.top)) {
+	const skeleton = findListSkeleton(to);
+	if (!skeleton || !needsLoadedList(skeleton, savedPosition.top)) {
 		return savedPosition;
 	}
 
@@ -76,7 +75,7 @@ function restoreSavedPosition(to, savedPosition, generation) {
 	}, { capture: true, passive: true, signal: controller.signal });
 
 	// 빈 목록과 조회 실패도 스켈레톤을 걷어 내므로 기다림이 끝난다. 응답이 멈추면 사용자 입력이나 다음 이동이
-	// 끝낸다 — 시간 한도를 두면 한도 뒤에 온 댓글 앞에서 다시 잘린 자리에 서게 된다.
+	// 끝낸다 — 시간 한도를 두면 한도 뒤에 온 목록 앞에서 다시 잘린 자리에 서게 된다.
 	return waitForRemoval(skeleton, controller.signal).then(() => {
 		const isCurrent = generation === navigationGeneration && !controller.signal.aborted;
 		controller.abort();
@@ -87,11 +86,23 @@ function restoreSavedPosition(to, savedPosition, generation) {
 	});
 }
 
-/** 보던 화면의 윗단이 댓글 영역에 걸렸거나, 지금 높이로는 그 자리까지 내려갈 수 없는가 */
-function needsFirstComments(skeleton, top) {
-	const commentsTop = (skeleton.closest('.comments') ?? skeleton).getBoundingClientRect().top + window.scrollY;
+/**
+ * 돌아온 화면에서 아직 받는 중인 목록의 스켈레톤.
+ * 방명록 주소의 해시는 알림으로 열 때 화면이 적어 둔 표시라서, 기록으로 돌아온 독자에게는 보던 자리가 먼저다.
+ */
+function findListSkeleton(to) {
+	if (to.name === 'post-detail') {
+		return !to.hash && !document.querySelector('.post-article--skeleton')
+			? document.querySelector('.comments__initial-skeleton') : null;
+	}
+	return to.name === 'guestbook' ? document.querySelector('.guestbook__skeleton') : null;
+}
+
+/** 보던 화면의 윗단이 목록 영역에 걸렸거나, 지금 높이로는 그 자리까지 내려갈 수 없는가 */
+function needsLoadedList(skeleton, top) {
+	const listTop = (skeleton.closest('.comments') ?? skeleton).getBoundingClientRect().top + window.scrollY;
 	const maxTop = document.documentElement.scrollHeight - window.innerHeight;
-	return top > maxTop || top + SCROLL_OFFSET > commentsTop;
+	return top > maxTop || top + SCROLL_OFFSET > listTop;
 }
 
 function waitForRemoval(element, signal) {

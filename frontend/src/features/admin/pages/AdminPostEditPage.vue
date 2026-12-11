@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 
 import {
 	createAdminPost,
@@ -11,7 +11,7 @@ import {
 	unpublishAdminPost,
 	updateAdminPost,
 } from '../api/adminApi';
-import { cleanUpPostDrafts, clearPostDraft, savePostDraft } from '../data/adminPostDraftStore';
+import { cleanUpPostDrafts, clearPostDraft } from '../data/adminPostDraftStore';
 import { notifyError, notifySuccess } from '../../../shared/toast/toastStore';
 import { firstImageUrlOf } from '../data/postEditorBlocks';
 import { formatEditorDateTime, toLocalInputValue } from '../data/postEditorDates';
@@ -24,6 +24,7 @@ import AdminBlockEditor from '../components/AdminBlockEditor.vue';
 import AdminPostThumbnailField from '../components/AdminPostThumbnailField.vue';
 import AdminPostDraftDialog from '../components/AdminPostDraftDialog.vue';
 import AdminPostActionDialog from '../components/AdminPostActionDialog.vue';
+import BaseModal from '../../../shared/components/BaseModal.vue';
 import { getFallbackPostImageUrl } from '../../../shared/post/postCardMapper';
 import { readAdminPostListQuery, toAdminPostListQuery } from '../data/adminPostListQuery';
 
@@ -119,11 +120,18 @@ const {
 	saveLabel,
 });
 
-const draftKey = computed(() => (isNew.value ? 'new' : String(postId.value)));
+const draftKey = computed(() => {
+	// 상세 조회가 끝나기 전에는 폼에 직전 글의 입력이 남아 있다.
+	if (loading.value || loadError.value) {
+		return null;
+	}
+	return isNew.value ? 'new' : String(postId.value);
+});
 
 const {
 	draftFound,
 	draftConflict,
+	draftSaveFailed,
 	saveDraftNow,
 	restoreDraft,
 	discardDraft,
@@ -132,38 +140,47 @@ const {
 	resetDraftPrompt,
 	offerSavedDraft,
 } = usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedForm });
+const pendingDraftLeave = ref(null);
 
 async function loadPost() {
-	if (isNew.value) {
+	const context = imageContext.value;
+	const targetId = postId.value;
+	loadError.value = '';
+	loading.value = targetId !== null;
+
+	if (targetId === null) {
 		Object.assign(form, EMPTY_FORM);
 		status.value = 'DRAFT';
 		publishedAt.value = null;
-		return;
-	}
-
-	loading.value = true;
-	loadError.value = '';
-
-	try {
-		const post = await getAdminPost(postId.value);
-
-		Object.assign(form, {
-			title: post.title,
-			categoryId: post.categoryId ? String(post.categoryId) : '',
-			excerpt: post.excerpt,
-			content: post.content,
-			thumbnailImageUrl: post.thumbnailImageUrl,
-		});
-
-		status.value = post.status;
-		publishedAt.value = post.publishedAt;
-		serverUpdatedAt.value = post.updatedAt;
-	} catch (error) {
-		console.error(error);
-		loadError.value = '글을 불러오지 못했습니다.';
-	} finally {
+		serverUpdatedAt.value = null;
+	} else {
+		try {
+			const post = await getAdminPost(targetId);
+			if (!isCurrentEditor(context, targetId)) {
+				return;
+			}
+			Object.assign(form, {
+				title: post.title,
+				categoryId: post.categoryId ? String(post.categoryId) : '',
+				excerpt: post.excerpt,
+				content: post.content,
+				thumbnailImageUrl: post.thumbnailImageUrl,
+			});
+			status.value = post.status;
+			publishedAt.value = post.publishedAt;
+			serverUpdatedAt.value = post.updatedAt;
+		} catch (error) {
+			if (isCurrentEditor(context, targetId)) {
+				console.error(error);
+				loadError.value = '글을 불러오지 못했습니다.';
+				loading.value = false;
+			}
+			return;
+		}
 		loading.value = false;
 	}
+	lastSavedForm.value = JSON.stringify({ ...form });
+	offerSavedDraft();
 }
 
 /** 대표 이미지가 비어 있으면 저장 시점의 본문 첫 이미지를 한 번 적용한다. */
@@ -457,7 +474,7 @@ async function createFromForm(operation) {
 	acknowledgeSavedForm(snapshot);
 	// 요청 중 추가한 입력도 수정 화면에서 복구할 수 있게 새 글의 키로 옮긴다.
 	if (JSON.stringify({ ...form }) !== snapshot) {
-		savePostDraft(String(newId), { ...form }, null);
+		saveDraftNow(String(newId), null);
 	}
 	createdPostId = newId;
 	try {
@@ -557,22 +574,27 @@ async function retryStatusChange() {
 }
 
 async function runDelete() {
-	saving.value = true;
+	const operation = startFormSave();
 	formError.value = '';
 
 	try {
-		await deleteAdminPost(postId.value);
-		clearPostDraft(draftKey.value);
+		await deleteAdminPost(operation.postId);
+		if (!ownsFormSave(operation)) {
+			return;
+		}
+		acknowledgeSavedForm(JSON.stringify({ ...form }));
 		confirmAction.value = '';
 
 		// 목록으로 옮겨 가므로 알림이 그 화면에서 보인다
 		notifySuccess('휴지통으로 이동했습니다.');
 		await router.push({ name: 'admin-posts' });
 	} catch (error) {
-		confirmAction.value = '';
-		failWith(error.message);
+		if (ownsFormSave(operation)) {
+			confirmAction.value = '';
+			failWith(error.message);
+		}
 	} finally {
-		saving.value = false;
+		endFormSave(operation);
 	}
 }
 
@@ -592,17 +614,33 @@ async function enter() {
 	retryAction.value = '';
 
 	await loadPost();
-
-	// 불러온 그대로면 스냅샷을 남길 이유가 없다.
-	// 손대기 전까지는 브라우저에 아무것도 쓰지 않는다
-	lastSavedForm.value = JSON.stringify({ ...form });
-
-	offerSavedDraft();
 }
 
 // 새로고침·창 닫기 직전에는 동기적으로 남긴다
-function onBeforeUnload() {
-	saveDraftNow();
+function onBeforeUnload(event) {
+	if (!saveDraftNow()) {
+		event.preventDefault();
+		event.returnValue = true;
+	}
+}
+
+function finishDraftLeave(leave) {
+	pendingDraftLeave.value?.(leave);
+	pendingDraftLeave.value = null;
+}
+
+function confirmDraftLeave(to) {
+	finishDraftLeave(false);
+	// 새 글 등록 후에는 같은 폼을 그대로 이어 쓴다.
+	if (createdPostId !== null && to?.name === 'admin-post-edit' && Number(to.params.postId) === createdPostId) {
+		return true;
+	}
+	if (saveDraftNow() || to.name === 'admin-login') {
+		return true;
+	}
+	return new Promise((resolve) => {
+		pendingDraftLeave.value = resolve;
+	});
 }
 
 async function loadCategories() {
@@ -617,6 +655,7 @@ async function loadCategories() {
 onMounted(() => {
 	cleanUpPostDrafts();
 	window.addEventListener('beforeunload', onBeforeUnload);
+	onBeforeRouteUpdate((to, from) => to.params.postId === from.params.postId || confirmDraftLeave(to));
 
 	// 분류 응답을 기다렸다가 폼을 초기화하면 그동안 작성한 입력을 지우게 된다.
 	enter();
@@ -625,13 +664,12 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
 	active = false;
+	finishDraftLeave(false);
 	window.removeEventListener('beforeunload', onBeforeUnload);
 });
 
 // 사이드바로 다른 화면에 가기 직전에도 남긴다
-onBeforeRouteLeave(() => {
-	saveDraftNow();
-});
+onBeforeRouteLeave(confirmDraftLeave);
 
 // 같은 화면에서 대상이 바뀌는 경우 (새 글 저장 후 수정 화면이 되는 등)
 watch(postId, (id) => {
@@ -680,6 +718,9 @@ watch(postId, (id) => {
 		</div>
 
 		<template v-else>
+			<p v-if="draftSaveFailed" class="admin-form-error" role="alert">
+				최근 변경 내용을 이 브라우저에 보관하지 못했습니다. 이 화면을 나가면 변경 내용을 잃을 수 있습니다.
+			</p>
 			<!-- 작업 바. 상태와 발행일은 읽기 전용이고, 상태는 액션의 결과다 -->
 			<div class="admin-editor__bar">
 				<div class="admin-editor__meta">
@@ -813,6 +854,25 @@ watch(postId, (id) => {
 			</p>
 		</template>
 
+
+		<BaseModal
+			variant="admin"
+			size="small"
+			:open="pendingDraftLeave !== null"
+			title="최근 변경 내용을 보관하지 못했습니다"
+			description="지금 나가면 이 브라우저에서 최근 변경 내용을 복구하지 못할 수 있습니다."
+			initial-focus=".admin-button--solid"
+			@close="finishDraftLeave(false)"
+		>
+			<template #footer>
+				<button class="admin-button admin-button--ghost" type="button" @click="finishDraftLeave(true)">
+					보관하지 않고 나가기
+				</button>
+				<button class="admin-button admin-button--solid" type="button" @click="finishDraftLeave(false)">
+					계속 편집
+				</button>
+			</template>
+		</BaseModal>
 
 		<AdminPostDraftDialog
 			:draft="draftFound"
