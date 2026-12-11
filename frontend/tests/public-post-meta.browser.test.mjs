@@ -195,7 +195,17 @@ test('search is noindex until cleared, then restores the category canonical in t
 	assert.equal(nextUrl.searchParams.get('q'), 'Vue & Spring');
 	assert.equal(nextUrl.searchParams.get('category'), '3');
 
+	// 제목과 메타는 주소가 바뀌면 바로 바뀌어 처리기가 새 목록 요청을 기록하기 전에도 통과한다.
+	// 그 요청의 응답과 1쪽 글을 기다린 뒤 마지막 요청을 비교한다.
+	const appOrigin = new URL(page.url()).origin;
+	const clearedList = page.waitForResponse(response => {
+		const url = new URL(response.url());
+		return response.request().method() === 'GET' && response.status() === 200 && url.origin === appOrigin
+			&& url.pathname === '/api/v1/blog/posts' && url.searchParams.get('page') === '0';
+	});
 	await page.getByRole('button', { name: '검색 지우기', exact: true }).click();
+	await (await clearedList).finished();
+	await page.getByRole('heading', { name: '목록 1쪽 글', exact: true }).waitFor();
 	await page.getByRole('heading', { name: 'Spring', exact: true }).waitFor();
 	assert.equal(await robots(), 'index,follow');
 	assert.equal(await canonical(), new URL('/posts?category=3', page.url()).href);
