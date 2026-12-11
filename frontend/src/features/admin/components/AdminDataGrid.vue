@@ -28,6 +28,13 @@ const props = defineProps({
 		type: String,
 		default: '',
 	},
+	// 실패 문구만 보조기기에 바로 알릴 표에서 'alert' 를 준다. 다시 시도 버튼은 알림 밖에 둔다.
+	// 기본값을 비워 두는 이유: 이미 다른 알림 영역이 있는 화면에서 같은 실패를 두 번 알리지 않게 한다
+	errorRole: {
+		type: String,
+		default: null,
+		validator: (value) => value === 'alert',
+	},
 	// 행을 누르면 상세 팝업이 열리는 표인지.
 	// true 일 때만 커서가 pointer 로 바뀌고 row-click 이 발생한다.
 	rowClickable: {
@@ -231,7 +238,7 @@ function onRowClick(row) {
 					<td :colspan="messageColspan">
 						<div class="admin-grid__error">
 							<span class="admin-grid__error-icon" aria-hidden="true">!</span>
-							<span>{{ errorText }}</span>
+							<span :role="errorRole">{{ errorText }}</span>
 							<button ref="retryButtonRef" class="admin-grid__retry" type="button" @click="retry">
 								다시 시도
 							</button>
