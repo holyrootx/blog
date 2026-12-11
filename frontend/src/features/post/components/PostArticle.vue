@@ -1,5 +1,11 @@
+<script>
+// 본문은 브라우저 이력에 복제하지 않고 이 탭에서만 비교한다.
+const disclosureEntries = new Map();
+const MAX_DISCLOSURE_ENTRIES = 50;
+</script>
+
 <script setup>
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import PostBody from './PostBody.vue';
@@ -46,6 +52,67 @@ const props = defineProps({
 const route = useRoute();
 const router = useRouter();
 const { member, isSignedIn } = useMemberAuth();
+const article = ref(null);
+const touchedDisclosures = new WeakSet();
+const disclosureSelector = '[data-reading-root] details.post-toggle';
+const disclosureBody = computed(() => props.body.some(block => block.type === 'toggle')
+	? JSON.stringify([props.post.id, props.body]) : null);
+
+function rememberDisclosure(event) {
+	const summary = event.target.closest('summary.post-toggle__summary');
+	if (!summary || event.defaultPrevented || event.target.closest('a')) {
+		return;
+	}
+
+	const toggles = [...article.value.querySelectorAll(disclosureSelector)];
+	const details = summary.parentElement;
+	const index = toggles.indexOf(details);
+	if (index < 0) {
+		return;
+	}
+
+	// 같은 URL로 다시 push해도 새 이력이다. 위치 번호는 앞으로 가기 기록을 버리면 재사용된다.
+	let key = window.history.state?.postDisclosures;
+	let entry = disclosureEntries.get(key);
+	if (!entry || entry.path !== route.fullPath || entry.body !== disclosureBody.value) {
+		key = crypto.getRandomValues(new Uint32Array(4)).join('-');
+		window.history.replaceState({ ...window.history.state, postDisclosures: key }, '');
+		entry = { path: route.fullPath, body: disclosureBody.value, choices: new Map() };
+		disclosureEntries.set(key, entry);
+		if (disclosureEntries.size > MAX_DISCLOSURE_ENTRIES) {
+			disclosureEntries.delete(disclosureEntries.keys().next().value);
+		}
+	}
+	// summary의 기본 동작은 클릭 전파 후 open을 뒤집는다. 뒤늦은 toggle은 다른 이력의 복원과 합쳐질 수 있다.
+	entry.choices.set(index, !details.open);
+	touchedDisclosures.add(details);
+}
+
+watch([article, () => route.fullPath, () => article.value && disclosureBody.value], () => {
+	if (!article.value) {
+		return;
+	}
+	const key = window.history.state?.postDisclosures;
+	let entry = disclosureEntries.get(key);
+	if (entry && (entry.path !== route.fullPath || entry.body !== disclosureBody.value)) {
+		disclosureEntries.delete(key);
+		entry = undefined;
+	}
+
+	// 라우터가 저장한 스크롤 위치를 적용하기 전에 본문 높이를 복원한다.
+	const toggles = article.value.querySelectorAll(disclosureSelector);
+	for (const [index, details] of toggles.entries()) {
+		const open = entry?.choices.get(index);
+		if (open !== undefined) {
+			details.open = open;
+			touchedDisclosures.add(details);
+		} else if (touchedDisclosures.delete(details)) {
+			// 같은 DOM을 재사용해도 떠난 이력의 선택만 걷는다. 해시가 연 다른 절은 그대로 둔다.
+			details.open = false;
+		}
+	}
+}, { flush: 'post' });
+
 const reactionPending = ref(false);
 const reactionError = ref('');
 let active = true;
@@ -202,7 +269,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-	<article class="post-article">
+	<article ref="article" class="post-article">
 		<header class="post-article__header">
 			<div class="post-article__meta">
 				<span class="post-article__category">{{ post.category }}</span>
@@ -251,7 +318,12 @@ onBeforeUnmount(() => {
 		</figure>
 
 		<!-- 이어서 읽기가 본문 덩어리를 찾는 표식. 토글 안쪽의 본문에는 붙이지 않는다 -->
-		<PostBody data-reading-root :body="body" :show-inline-ads="showInlineAds" />
+		<PostBody
+			data-reading-root
+			:body="body"
+			:show-inline-ads="showInlineAds"
+			@click="rememberDisclosure"
+		/>
 
 		<div v-if="showTags && post.tags?.length" class="post-tags">
 			<span v-for="tag in post.tags" :key="tag" class="post-tags__item">#{{ tag }}</span>
