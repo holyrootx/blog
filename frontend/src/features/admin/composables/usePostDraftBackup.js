@@ -14,6 +14,7 @@ import { clearPostDraft, loadPostDraft, savePostDraft } from '../data/adminPostD
  */
 export function usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedForm }) {
 	const draftFound = ref(null);
+	const draftSaveFailed = ref(false);
 
 	// 스냅샷을 만든 뒤 서버에서 글이 따로 바뀌었는지
 	const draftConflict = ref(false);
@@ -30,13 +31,14 @@ export function usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedF
 		draftTimer = setTimeout(saveDraftNow, 2000);
 	}
 
-	function saveDraftNow() {
+	function saveDraftNow(key = draftKey.value, updatedAt = serverUpdatedAt.value) {
 		clearTimeout(draftTimer);
 
 		// 임시저장 버튼이 비활성인 동안에도 로컬 보관은 계속 돌아간다.
 		// 제목을 안 붙였다는 이유로 본문 30분치를 버리면 보관의 존재 이유가 없다
-		if (!hasAnyInput.value) {
-			return;
+		if (key === null || !hasAnyInput.value) {
+			draftSaveFailed.value = false;
+			return true;
 		}
 
 		// 서버에 저장한 내용 그대로면 새로 남길 이유가 없다.
@@ -44,10 +46,12 @@ export function usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedF
 		// 복구 창이 떠 있는 동안 여기에 도달한다. 지우면 사용자가 고르기도 전에 보관본이 사라진다.
 		// 지우는 일은 명시적인 경로(버리기·저장 성공·글 삭제)만 한다
 		if (lastSavedForm.value && JSON.stringify({ ...form }) === lastSavedForm.value) {
-			return;
+			draftSaveFailed.value = false;
+			return true;
 		}
 
-		savePostDraft(draftKey.value, { ...form }, serverUpdatedAt.value);
+		draftSaveFailed.value = !savePostDraft(key, { ...form }, updatedAt);
+		return !draftSaveFailed.value;
 	}
 
 	function restoreDraft() {
@@ -71,6 +75,7 @@ export function usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedF
 		lastSavedForm.value = snapshot;
 		if (JSON.stringify({ ...form }) === snapshot) {
 			clearTimeout(draftTimer);
+			draftSaveFailed.value = false;
 			clearPostDraft(draftKey.value);
 		} else {
 			saveDraftNow();
@@ -78,6 +83,8 @@ export function usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedF
 	}
 
 	function resetDraftPrompt() {
+		clearTimeout(draftTimer);
+		draftSaveFailed.value = false;
 		draftFound.value = null;
 		draftConflict.value = false;
 	}
@@ -114,6 +121,7 @@ export function usePostDraftBackup({ form, draftKey, serverUpdatedAt, lastSavedF
 
 	return {
 		draftFound,
+		draftSaveFailed,
 		draftConflict,
 		saveDraftNow,
 		restoreDraft,
