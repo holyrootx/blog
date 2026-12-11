@@ -196,3 +196,91 @@ test('이미 조회한 글의 분류 조회가 실패해도 마지막 집계는 
 	assert.equal(await filter.getAttribute('aria-pressed'), 'true');
 	assert.deepEqual(viewRequests, [{ page: '0', size: '20' }, { viewer: 'MEMBER', page: '0', size: '20' }]);
 });
+
+const alerts = () => dialog().getByRole('alert');
+const fail = (route, status, message) => route.fulfill({ status, json: { success: false, message } });
+// 응답을 차례로 꺼내 쓴다. hold 가 있으면 그 응답은 테스트가 놓아 줄 때까지 붙잡는다
+const replyInOrder = (replies) => async (route, postId, query) => {
+	const reply = replies.shift();
+	await reply.hold?.promise;
+	return reply.status === 200 ? ok(route, fullResult(query)) : fail(route, reply.status, reply.message);
+};
+
+test('처음 열 때 권한이 없으면 실패 문구 하나만 알림으로 전하고, 다시 시도와 초점은 그대로 둔다', async () => {
+	viewsHandler = route => fail(route, 403, '접근 권한이 없습니다.');
+	await openViews('조회 기록 검증 글');
+	await alerts().waitFor();
+
+	assert.equal(await alerts().count(), 1);
+	assert.equal(await alerts().innerText(), '접근 권한이 없습니다.');
+	assert.equal(await alerts().getByRole('button').count(), 0, '다시 시도 이름이 알림 내용에 섞이지 않는다');
+	const retry = dialog().getByRole('button', { name: '다시 시도' });
+	assert.equal(await retry.evaluate(button => {
+		const alert = document.querySelector('[role="dialog"] [role="alert"]');
+		return button.closest('[role="alert"]') === null && alert.parentElement === button.parentElement;
+	}), true, '다시 시도는 알림 밖, 같은 오류 줄에 남는다');
+	assert.equal(await page.evaluate(() => document.activeElement?.matches('[role="dialog"][aria-label="조회 기록"]')), true,
+		'실패를 알려도 초점은 대화상자에 머문다');
+	await retry.focus();
+	assert.equal(await retry.evaluate(button => button === document.activeElement), true);
+});
+
+test('다시 받는 동안과 성공한 뒤에는 알림이 없고, 다시 실패하면 새 알림 하나가 생긴다', async () => {
+	const replies = [{ status: 403, message: '접근 권한이 없습니다.' }];
+	viewsHandler = replyInOrder(replies);
+	await openViews('조회 기록 검증 글');
+	await alerts().waitFor();
+	const first = await alerts().elementHandle();
+	const retry = () => dialog().getByRole('button', { name: '다시 시도' });
+
+	const failing = deferred();
+	replies.push({ status: 503, message: '조회 기록을 불러오지 못했습니다.', hold: failing });
+	await retry().click();
+	await alerts().waitFor({ state: 'detached' });
+	failing.resolve();
+	await alerts().waitFor();
+	assert.equal(await alerts().count(), 1);
+	assert.equal(await alerts().innerText(), '조회 기록을 불러오지 못했습니다.');
+	assert.equal(await first.evaluate(element => element.isConnected), false, '다시 실패하면 알림이 새 요소로 들어온다');
+
+	const succeeding = deferred();
+	replies.push({ status: 200, hold: succeeding });
+	await retry().click();
+	await alerts().waitFor({ state: 'detached' });
+	succeeding.resolve();
+	await dialog().locator('tbody tr').nth(5).waitFor();
+	assert.equal(await alerts().count(), 0);
+	assert.equal(viewRequests.length, 3);
+});
+
+test('키보드로 다시 시도했다가 또 실패하면 새 알림 하나와 함께 초점은 알림 밖의 새 다시 시도로 돌아온다', async () => {
+	const replies = [{ status: 403, message: '접근 권한이 없습니다.' }];
+	viewsHandler = replyInOrder(replies);
+	await openViews('조회 기록 검증 글');
+	await alerts().waitFor();
+	const first = await alerts().elementHandle();
+
+	const failing = deferred();
+	replies.push({ status: 403, message: '접근 권한이 없습니다.', hold: failing });
+	await dialog().getByRole('button', { name: '다시 시도' }).press('Enter');
+	await alerts().waitFor({ state: 'detached' });
+	await page.waitForFunction(() => document.activeElement?.tagName === 'TABLE');
+	failing.resolve();
+	await page.waitForFunction(() => document.activeElement?.classList.contains('admin-grid__retry'));
+
+	assert.equal(await alerts().count(), 1);
+	assert.equal(await alerts().innerText(), '접근 권한이 없습니다.');
+	assert.equal(await first.evaluate(element => element.isConnected), false, '같은 문구라도 새 알림 요소로 들어온다');
+	assert.equal(await page.evaluate(() => {
+		const active = document.activeElement;
+		return active.textContent.trim() === '다시 시도' && active.closest('[role="alert"]') === null;
+	}), true);
+});
+
+test('알림은 조회 기록 팝업만 켜고, 글 목록 표의 실패 문구에는 붙이지 않는다', async () => {
+	await page.route(url => url.pathname === '/api/v1/admin/blog/posts', route => fail(route, 503, '글 목록 실패'));
+	await page.reload();
+	const error = page.locator('.admin-grid__error').first();
+	await error.waitFor();
+	assert.equal(await error.locator('[role]').count(), 0);
+});

@@ -180,6 +180,7 @@ function formatCount(count) {
 				:rows="result.items"
 				:loading="loading && !loadError"
 				:error-text="loadError"
+				error-role="alert"
 				:empty-text="emptyText"
 				min-width="560px"
 				@retry="load"
