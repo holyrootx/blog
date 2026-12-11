@@ -218,7 +218,11 @@ def main():
     for attempt in range(args.attempts):
         try:
             verify(args.backend.rstrip("/"), args.public.rstrip("/"), args.revision, args.index_file)
-            print("Backend, DB, public API, post metadata, 404, assets, HTML cache and revision checks passed.")
+            print("Deployment smoke checks passed.")
+            if args.revision:
+                print("Public revision matched.")
+            else:
+                print("Public revision not checked (no expected revision supplied).")
             return
         except Exception as error:
             # HTTP bodies and connection settings may contain operational details.
