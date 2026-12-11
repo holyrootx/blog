@@ -220,8 +220,9 @@ async function expectFailureOnly(emptyCopy) {
 }
 
 async function expectEmpty(keyword) {
-	await list().getByText(`‘${keyword}’ 검색 결과가 없습니다.`, { exact: true }).waitFor();
-	assert.equal(await list().getAttribute('aria-busy'), 'false');
+	// 빈 문구는 카테고리보다 먼저 그려질 수 있다. 목록 전체의 완료 상태는 따로 기다린다.
+	const readyList = page.locator('.post-list[aria-busy="false"]');
+	await readyList.getByText(`‘${keyword}’ 검색 결과가 없습니다.`, { exact: true }).waitFor();
 	assert.equal(await list().locator(':scope > .post-grid .post-card--skeleton').count(), 0);
 	assert.equal(await page.locator('.post-list__count').textContent(), '0편');
 }
@@ -269,10 +270,33 @@ for (const width of [1280, 390]) {
 }
 
 test('zero search results on a later page keep the empty message and recommendation', async () => {
+	const categoriesUrl = '**/api/v1/blog/categories';
+	const releaseCategories = Promise.withResolvers();
+	await page.route(categoriesUrl, async route => {
+		await releaseCategories.promise;
+		await ok(route, []);
+	});
 	await page.goto(`${server.resolvedUrls.local[0]}posts?page=2&q=missing`);
+	await list().getByText('‘missing’ 검색 결과가 없습니다.', { exact: true }).waitFor();
+	const recommendation = await waitForRecommendation();
+	assert.equal(await list().getAttribute('aria-busy'), 'true');
+	assert.equal(await list().getByRole('alert').count(), 0);
+	assert.equal(await fallback().getAttribute('aria-busy'), 'true');
+	assert.equal(await fallback().getByRole('link').count(), 0);
+
+	const categoriesResponse = page.waitForResponse(categoriesUrl);
+	releaseCategories.resolve();
+	const response = await categoriesResponse;
+	assert.equal(response.status(), 200);
+	assert.equal(await response.finished(), null);
 	await expectEmpty('missing');
-	await finish(await waitForRecommendation(), [post(9, '추천 글')]);
+	assert.equal(await list().locator(':scope > .post-grid a.post-card').count(), 0);
+	assert.equal(await fallback().getAttribute('aria-busy'), 'true');
+	assert.equal(await fallback().getByRole('link').count(), 0);
+
+	await finish(recommendation, [post(9, '추천 글')]);
 	await fallback().getByRole('heading', { name: '추천 글', exact: true }).waitFor();
+	assert.equal(await fallback().getAttribute('aria-busy'), 'false');
 	assert.equal(await list().getByRole('link', { name: /마지막.*쪽으로 가기/ }).count(), 0);
 	assert.equal(new URL(page.url()).searchParams.get('page'), '2');
 });
