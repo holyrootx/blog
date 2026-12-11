@@ -280,6 +280,131 @@ test('failed public refresh preserves the list and an in-progress comment draft'
 	assert.equal(await page.locator('#comment-2 .comment__time').getAttribute('datetime'), '2026-10-15T09:00:00');
 });
 
+function replyListFixture() {
+	const posts = [];
+	let read = route => pageOf(route, [comment(2), comment(1)]);
+	function pageOf(route, items) {
+		return ok(route, { total: items.length, items, hasNext: false });
+	}
+	commentsHandler = (route, url) => {
+		if (route.request().method() === 'POST') {
+			posts.push({ path: url.pathname, body: route.request().postDataJSON() });
+			return ok(route, { id: 99 });
+		}
+		return read(route);
+	};
+	return { posts, onRead(handler) { read = handler; }, pageOf };
+}
+
+const replyField = id => page.locator(`#comment-${id} .reply-form textarea`);
+const openReply = id => page.locator(`#comment-${id}`).getByRole('button', { name: '답글', exact: true }).click();
+const refreshComments = () => page.getByRole('button', { name: '댓글 새로고침', exact: true }).click();
+
+for (const [width, keepReplyFocus] of [[1280, true], [390, false]]) {
+	test(`${width}px: reply draft stays with its parent on retry after 503`, async () => {
+		await page.setViewportSize({ width, height: 900 });
+		const fixture = replyListFixture();
+		await visit('posts/1');
+		await openReply(1);
+		const text = '첫 댓글에 쓰던 답글';
+		const field = replyField(1);
+		await field.fill(text);
+		fixture.onRead(route => route.fulfill({ status: 503, json: { success: false } }));
+		await refreshComments();
+		const alert = page.locator('.comments [role="alert"]');
+		await alert.getByText('댓글을 새로 불러오지 못했습니다. 이전에 불러온 목록을 표시합니다.').waitFor();
+		assert.equal(await field.inputValue(), text);
+
+		const release = deferred();
+		fixture.onRead(async route => {
+			await release.promise;
+			return fixture.pageOf(route, [comment(1, { content: '갱신된 첫 댓글' }), comment(2)]);
+		});
+		await page.locator('.comments').getByRole('button', { name: '다시 시도', exact: true }).click();
+		const focusTarget = keepReplyFocus ? field : bell();
+		try {
+			await page.getByText('댓글을 새로 불러오는 중…', { exact: true }).waitFor();
+			await focusTarget.focus();
+		} finally {
+			release.resolve();
+		}
+		await page.getByText('갱신된 첫 댓글', { exact: true }).waitFor();
+		assert.equal(await field.count(), 1);
+		assert.equal(await field.isEditable(), true);
+		assert.equal(await field.inputValue(), text);
+		assert.equal(await focusTarget.evaluate(el => el === document.activeElement), true);
+		assert.deepEqual(fixture.posts, []);
+		await page.locator('#comment-1').getByRole('button', { name: '답글 등록', exact: true }).click();
+		await page.locator('#comment-1 #comment-99').getByText(text, { exact: true }).waitFor();
+		assert.deepEqual(fixture.posts, [{ path: '/api/v1/blog/posts/1/comments', body: { content: text, parentId: 1 } }]);
+	});
+}
+
+for (const change of ['removed', 'deleted', 'member', 'post']) {
+	test(`reply draft does not follow a changed parent or identity: ${change}`, async () => {
+		const fixture = replyListFixture();
+		await visit('posts/1');
+		await openReply(1);
+		await replyField(1).fill('이전 대상의 초안');
+
+		const revised = comment(2, { content: '다시 받은 두 번째 댓글' });
+		const retained = change === 'removed' ? [] : [comment(1, { deleted: change === 'deleted' })];
+		fixture.onRead(route => fixture.pageOf(route, [...retained, revised]));
+		if (change === 'member') {
+			await switchMember(8);
+		} else if (change === 'post') {
+			await page.evaluate(async () => {
+				const { default: router } = await import('/src/app/router/index.js');
+				await router.push('/posts/2');
+			});
+		} else {
+			await refreshComments();
+		}
+		await page.getByText(revised.content, { exact: true }).waitFor();
+		assert.equal(await page.locator('.reply-form').count(), 0);
+		const id = change === 'member' || change === 'post' ? 1 : 2;
+		await openReply(id);
+		const field = replyField(id);
+		assert.equal(await field.inputValue(), '');
+		assert.deepEqual(fixture.posts, []);
+		const text = '현재 대상의 새 답글';
+		await field.fill(text);
+		await page.locator(`#comment-${id}`).getByRole('button', { name: '답글 등록', exact: true }).click();
+		await page.locator(`#comment-${id} #comment-99`).getByText(text, { exact: true }).waitFor();
+		const postId = change === 'post' ? 2 : 1;
+		assert.deepEqual(fixture.posts, [{ path: `/api/v1/blog/posts/${postId}/comments`, body: { content: text, parentId: id } }]);
+	});
+}
+
+test('changing the reply target while refreshing keeps the new draft on the chosen parent', async () => {
+	const fixture = replyListFixture();
+	await visit('posts/1');
+	await openReply(1);
+	await replyField(1).fill('첫 댓글의 초안');
+
+	const release = deferred();
+	fixture.onRead(async route => {
+		await release.promise;
+		return fixture.pageOf(route, [comment(1), comment(2, { content: '갱신된 두 번째 댓글' })]);
+	});
+	const text = '두 번째 댓글의 초안';
+	await refreshComments();
+	try {
+		await openReply(2);
+		assert.equal(await replyField(2).inputValue(), '');
+		await replyField(2).fill(text);
+	} finally {
+		release.resolve();
+	}
+	await page.getByText('갱신된 두 번째 댓글', { exact: true }).waitFor();
+	assert.equal(await replyField(1).count(), 0);
+	assert.equal(await replyField(2).inputValue(), text);
+	assert.deepEqual(fixture.posts, []);
+	await page.locator('#comment-2').getByRole('button', { name: '답글 등록', exact: true }).click();
+	await page.locator('#comment-2 #comment-99').getByText(text, { exact: true }).waitFor();
+	assert.deepEqual(fixture.posts, [{ path: '/api/v1/blog/posts/1/comments', body: { content: text, parentId: 2 } }]);
+});
+
 test('failed next-page fetch keeps existing comments and retries the same cursor only on request', async () => {
 	let requests = 0, retry = false;
 	commentsHandler = (route, url) => {

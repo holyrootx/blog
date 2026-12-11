@@ -31,6 +31,36 @@ export function useCommentComposer({ postId, items, total, member, replyInput })
 	}, { flush: 'sync' });
 	onBeforeUnmount(() => { revision += 1; });
 
+	function canReplyTo(parentId) {
+		return items.value.some(comment => comment.id === parentId && !comment.deleted);
+	}
+
+	function currentReplyInput() {
+		// v-for 안의 ref는 배열이지만 열린 답글 폼은 하나다.
+		return Array.isArray(replyInput.value) ? replyInput.value[0] : replyInput.value;
+	}
+
+	watch(items, async () => {
+		const parentId = replyTargetId.value;
+		if (parentId === null) {
+			return;
+		}
+		if (!canReplyTo(parentId)) {
+			toggleReply(parentId);
+			return;
+		}
+
+		// 같은 행이라도 목록 순서가 바뀌어 DOM에서 이동하면 입력 중이던 초점을 잃을 수 있다.
+		const input = currentReplyInput();
+		if (input && input === document.activeElement) {
+			const previousRevision = replyRevision;
+			await nextTick();
+			if (previousRevision === replyRevision && input.isConnected && document.activeElement === document.body) {
+				input.focus({ preventScroll: true });
+			}
+		}
+	});
+
 	function toggleReply(commentId) {
 		replyRevision += 1;
 		replyTargetId.value = replyTargetId.value === commentId ? null : commentId;
@@ -42,12 +72,7 @@ export function useCommentComposer({ postId, items, total, member, replyInput })
 		}
 
 		// 답글 칸은 지금 막 만들어져서 아직 화면에 없다. 그려진 뒤에 커서를 옮긴다.
-		// v-for 안이라 ref 는 배열로 들어오는데, 열려 있는 답글 폼은 언제나 하나뿐이다
-		nextTick(() => {
-			const input = Array.isArray(replyInput.value) ? replyInput.value[0] : replyInput.value;
-
-			input?.focus();
-		});
+		nextTick(() => currentReplyInput()?.focus());
 	}
 
 	async function submitComment() {
@@ -91,6 +116,9 @@ export function useCommentComposer({ postId, items, total, member, replyInput })
 	}
 
 	async function submitReply(parentId) {
+		if (parentId !== replyTargetId.value || !canReplyTo(parentId)) {
+			return;
+		}
 		const content = replyDraft.value.trim();
 
 		if (!content || replySubmitting.value) {
