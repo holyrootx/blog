@@ -92,6 +92,105 @@ afterEach(async (context) => {
 	await page?.close(); assert.deepEqual(errors, []);
 });
 
+const guestbookList = '**/api/v1/admin/blog/guestbook?*';
+const listError = '방명록 목록을 불러오지 못했습니다.';
+const emptyList = '조건에 맞는 방명록 글이 없습니다.';
+
+function recordListRequests() {
+	const queries = [];
+	page.on('request', request => {
+		const url = new URL(request.url());
+		if (url.pathname === '/api/v1/admin/blog/guestbook') {
+			queries.push({ method: request.method(), query: Object.fromEntries(url.searchParams) });
+		}
+	});
+	return queries;
+}
+
+async function expectUnknownCounts(header, selected) {
+	const filters = page.getByRole('group', { name: '상태' });
+	assert.equal(await page.locator('.admin-page-header__meta').innerText(), header);
+	assert.deepEqual(await filters.getByRole('button').allInnerTexts(), ['전체', '신고', '가림', '지움']);
+	assert.equal(await filters.getByRole('button', { name: selected, exact: true }).getAttribute('aria-pressed'), 'true');
+	assert.equal(await page.locator('.admin-toolbar__total').count(), 0);
+}
+
+function failList(route) {
+	return route.fulfill({ status: 503, json: { success: false, code: 'TEST_UNAVAILABLE', message: listError } });
+}
+
+test('guestbook counts stay unknown after first failure and during retry until one pending report arrives', { timeout: 20_000 }, async () => {
+	rows = [row(2, { reportCount: 1, unhandledReportCount: 1 })];
+	const reads = recordListRequests();
+	await page.route(guestbookList, failList, { times: 1 });
+	await page.goto(`${server.resolvedUrls.local[0]}admin/guestbook`);
+	await page.getByText(listError, { exact: true }).waitFor();
+	await expectUnknownCounts('건수 확인 불가', '전체');
+	assert.equal(await page.getByText(emptyList, { exact: true }).count(), 0);
+
+	const gate = Promise.withResolvers();
+	await page.route(guestbookList, async route => {
+		await gate.promise;
+		await route.fallback();
+	}, { times: 1 });
+	try {
+		const retry = page.getByRole('button', { name: '다시 시도', exact: true });
+		await retry.focus();
+		await page.keyboard.press('Enter');
+		await page.locator('.admin-grid__skeleton').waitFor();
+		await expectUnknownCounts('건수 확인 중', '전체');
+	} finally {
+		gate.resolve();
+	}
+
+	await page.getByRole('row').filter({ hasText: '1건 대기' }).waitFor();
+	assert.equal(await page.locator('.admin-page-header__meta').innerText(), '전체 1개 · 신고 대기 1개');
+	assert.deepEqual(await page.getByRole('group', { name: '상태' }).getByRole('button').allInnerTexts(),
+		['전체 1', '신고 1', '가림 0', '지움 0']);
+	assert.equal(await page.locator('.admin-toolbar__total').innerText(), '전체 1건');
+	assert.equal(await page.getByText(listError, { exact: true }).count(), 0);
+	const query = { status: 'ALL', page: '0', size: '20' };
+	assert.deepEqual(reads, [{ method: 'GET', query }, { method: 'GET', query }]);
+});
+
+test('guestbook counts from a previous search disappear on a new query and a successful empty retry restores zeros', { timeout: 20_000 }, async () => {
+	const reads = recordListRequests();
+	await page.goto(`${server.resolvedUrls.local[0]}admin/guestbook`);
+	const reported = page.getByRole('button', { name: '신고 1', exact: true });
+	await reported.waitFor();
+	assert.equal(await page.locator('.admin-toolbar__total').innerText(), '전체 3건');
+	await reported.focus();
+	await page.keyboard.press('Space');
+	await page.getByLabel('검색', { exact: true }).fill('없는 글');
+	const gate = Promise.withResolvers();
+	await page.route(guestbookList, async route => {
+		await gate.promise;
+		await failList(route);
+	}, { times: 1 });
+	try {
+		await page.getByRole('button', { name: '조회', exact: true }).click();
+		await page.locator('.admin-grid__skeleton').waitFor();
+		await expectUnknownCounts('건수 확인 중', '신고');
+	} finally {
+		gate.resolve();
+	}
+	await page.getByText(listError, { exact: true }).waitFor();
+	await expectUnknownCounts('건수 확인 불가', '신고');
+	assert.equal(await page.getByText(emptyList, { exact: true }).count(), 0);
+	rows = [];
+	await page.getByRole('button', { name: '다시 시도', exact: true }).click();
+	await page.getByText(emptyList, { exact: true }).waitFor();
+	assert.equal(await page.locator('.admin-page-header__meta').innerText(), '전체 0개 · 신고 대기 0개');
+	assert.deepEqual(await page.getByRole('group', { name: '상태' }).getByRole('button').allInnerTexts(),
+		['전체 0', '신고 0', '가림 0', '지움 0']);
+	assert.equal(await page.getByRole('button', { name: '신고 0', exact: true }).getAttribute('aria-pressed'), 'true');
+	assert.equal(await page.locator('.admin-toolbar__total').innerText(), '전체 0건');
+	assert.equal(await page.getByText(listError, { exact: true }).count(), 0);
+	const all = { status: 'ALL', page: '0', size: '20' };
+	const filtered = { status: 'REPORTED', keyword: '없는 글', page: '0', size: '20' };
+	assert.deepEqual(reads, [{ method: 'GET', query: all }, { method: 'GET', query: filtered }, { method: 'GET', query: filtered }]);
+});
+
 test('the list shows secret entries, replies and pending reports without an unanswered count', async () => {
 	await page.goto(`${server.resolvedUrls.local[0]}admin/guestbook`);
 	await page.getByRole('row').filter({ hasText: '운영자님께만 드리는 말' }).waitFor();
