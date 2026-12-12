@@ -120,6 +120,25 @@ for (const { name, lists, numbers, groups } of [
 	});
 }
 
+for (const { name, lists, groups } of [
+	{ name: '빈 줄로 나뉜', lists: '- 준비물\n\n- 참고 자료', groups: [['준비물'], ['참고 자료']] },
+	{ name: '이어진', lists: '- 준비물\n- 참고 자료', groups: [['준비물', '참고 자료']] },
+]) {
+	test(`${name} 글머리 목록은 뒤 문단을 수정하고 다시 열어도 항목 묶음을 유지한다`, () => {
+		const blocks = toEditorBlocks(`${lists}\n\n안내 초안`);
+		const paragraph = blocks.at(-1);
+		assert.equal(paragraph.type, 'paragraph');
+		paragraph.text = '안내 확정';
+
+		const saved = toMarkdown(blocks);
+		assert.equal(saved, `${lists}\n\n안내 확정`);
+		assert.equal(toMarkdown(toEditorBlocks(saved)), saved);
+		const publicLists = toPostBody(saved).filter(block => block.type === 'list');
+		assert.ok(publicLists.every(list => !list.ordered));
+		assert.deepEqual(publicLists.map(list => list.items.map(item => item.inline[0].text)), groups);
+	});
+}
+
 test('[] · [ ] · [x] 를 치면 할 일이 된다. 글머리 목록 안에서 쳐도 된다', () => {
 	const cases = [
 		[{ type: 'paragraph', text: '[] 장보기' }, 'todo', false, '장보기'],
