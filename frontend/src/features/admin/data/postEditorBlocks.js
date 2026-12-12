@@ -231,6 +231,7 @@ export function toEditorBlocks(markdown) {
 	let paragraph = [];
 	// 이어진 목록 줄의 들여쓰기 칸 수. 더 들여 쓴 줄이 한 단계 깊은 항목이다
 	let listColumns = [];
+	let lastRootBulletColumn = null;
 
 	function listLevel(line) {
 		const spaces = line.replace(/\t/g, '    ').match(/^ */)[0].length;
@@ -395,7 +396,17 @@ export function toEditorBlocks(markdown) {
 		const bullet = lead.match(/^[-*+]\s(.*)$/);
 		if (bullet) {
 			flushParagraph();
-			blocks.push(createBlock('bullet', { indent: listLevel(line), text: bullet[1] }));
+			const indent = listLevel(line);
+			if (indent === 0) {
+				// 같은 열에서 다시 시작한 글머리 목록은 앞 목록의 하위 항목이 끝난 뒤에도 구분한다.
+				const followsBlank = index > 0 && !lines[index - 1].trim();
+				if (followsBlank && listColumns[0] === lastRootBulletColumn
+					&& blocks.findLast(block => block.indent === 0)?.type === 'bullet') {
+					blocks.push(createBlock('paragraph', { listSeparator: true }));
+				}
+				lastRootBulletColumn = listColumns[0];
+			}
+			blocks.push(createBlock('bullet', { indent, text: bullet[1] }));
 			continue;
 		}
 
@@ -404,7 +415,7 @@ export function toEditorBlocks(markdown) {
 			flushParagraph();
 			// 원문의 빈 줄은 앞 번호 목록을 끝낸다. 블록으로 남겨야 다른 문단을 고쳐도 두 목록이 합쳐지지 않는다.
 			if (index > 0 && !lines[index - 1].trim() && previousOrderedSiblingIndex(blocks, blocks.length, 0) >= 0) {
-				blocks.push(createBlock('paragraph', { orderedListSeparator: true }));
+				blocks.push(createBlock('paragraph', { listSeparator: true }));
 			}
 			blocks.push(createBlock('ordered', { indent: listLevel(line), text: ordered[1] }));
 			continue;
@@ -473,7 +484,7 @@ export function toMarkdown(blocks) {
 				return piece.text;
 			}
 
-			if (isEmptyOrderedListSeparator(previous.block) || isEmptyOrderedListSeparator(piece.block)) {
+			if (isEmptyListSeparator(previous.block) || isEmptyListSeparator(piece.block)) {
 				return '\n' + piece.text;
 			}
 
@@ -489,8 +500,8 @@ export function toMarkdown(blocks) {
 }
 
 // 구분용 빈 줄의 양쪽에는 개행 하나씩만 쓴다. 그 자리에 글을 쓰면 일반 문단으로 저장한다.
-function isEmptyOrderedListSeparator(block) {
-	return block.orderedListSeparator && block.type === 'paragraph' && block.text === '';
+function isEmptyListSeparator(block) {
+	return block.listSeparator && block.type === 'paragraph' && block.text === '';
 }
 
 function serialize(block, orderedCount) {
