@@ -41,8 +41,8 @@ const condition = reactive({
 const applied = ref({ ...condition });
 
 const entries = ref([]);
-const statusCounts = ref({ all: 0, reported: 0, hidden: 0, deleted: 0 });
-const totalElements = ref(0);
+const statusCounts = ref(null);
+const totalElements = ref(null);
 const totalPages = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
@@ -67,10 +67,10 @@ const { loading, loadError, load: requestEntries } = useAdminListRequest({
 });
 
 const statusOptions = computed(() => [
-	{ value: 'ALL', label: `전체 ${formatCount(statusCounts.value.all)}` },
-	{ value: 'REPORTED', label: `신고 ${formatCount(statusCounts.value.reported)}` },
-	{ value: 'HIDDEN', label: `가림 ${formatCount(statusCounts.value.hidden)}` },
-	{ value: 'DELETED', label: `지움 ${formatCount(statusCounts.value.deleted)}` },
+	{ value: 'ALL', label: statusLabel('전체', statusCounts.value?.all) },
+	{ value: 'REPORTED', label: statusLabel('신고', statusCounts.value?.reported) },
+	{ value: 'HIDDEN', label: statusLabel('가림', statusCounts.value?.hidden) },
+	{ value: 'DELETED', label: statusLabel('지움', statusCounts.value?.deleted) },
 ]);
 
 onMounted(() => {
@@ -90,6 +90,8 @@ watch(() => route.name === 'admin-guestbook' ? route.query.entry : null, (target
 }, { immediate: true, flush: 'sync' });
 
 function loadEntries(searchCondition) {
+	statusCounts.value = null;
+	totalElements.value = null;
 	return requestEntries({
 		...searchCondition,
 		page: page.value - 1,
@@ -174,7 +176,11 @@ function stateLabel(row) {
 }
 
 function formatCount(value) {
-	return Number(value ?? 0).toLocaleString('ko-KR');
+	return value.toLocaleString('ko-KR');
+}
+
+function statusLabel(label, count) {
+	return count === undefined ? label : `${label} ${formatCount(count)}`;
 }
 
 function formatDateTime(value) {
@@ -201,7 +207,10 @@ function formatDateTime(value) {
 	<div ref="pageElement" class="admin-guestbook-page">
 		<AdminPageHeader title="방명록 관리" group="콘텐츠">
 			<template #meta>
-				전체 {{ formatCount(statusCounts.all) }}개 · 신고 대기 {{ formatCount(statusCounts.reported) }}개
+				<template v-if="statusCounts">
+					전체 {{ formatCount(statusCounts.all) }}개 · 신고 대기 {{ formatCount(statusCounts.reported) }}개
+				</template>
+				<template v-else>{{ loadError ? '건수 확인 불가' : '건수 확인 중' }}</template>
 			</template>
 		</AdminPageHeader>
 
