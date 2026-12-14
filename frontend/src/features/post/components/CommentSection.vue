@@ -55,6 +55,14 @@ async function changeComment(action, ...args) {
 	}
 }
 
+// 답글 등록 단추는 보내는 동안에도 초점을 지키려고 aria-disabled 만 단다. 그사이 다시 누르면
+// 새로고침 취소까지 다시 보내게 되므로 여기서 막는다
+function submitReplyForm(commentId) {
+	if (!replySubmitting.value) {
+		changeComment(submitReply, commentId);
+	}
+}
+
 const route = useRoute();
 const router = useRouter();
 const { member, isSignedIn } = useMemberAuth();
@@ -485,7 +493,7 @@ defineExpose({ focusCommentInput });
 					<form
 						v-else-if="replyTargetId === comment.id"
 						class="reply-form"
-						@submit.prevent="changeComment(submitReply, comment.id)"
+						@submit.prevent="submitReplyForm(comment.id)"
 					>
 						<p class="reply-form__target">{{ comment.author }} 님에게 답글 쓰는 중</p>
 						<textarea
@@ -506,7 +514,7 @@ defineExpose({ focusCommentInput });
 								<button
 									class="ui-button ui-button--accent"
 									type="submit"
-									:disabled="replySubmitting"
+									:aria-disabled="replySubmitting"
 								>
 									{{ replySubmitting ? '등록 중' : '답글 등록' }}
 								</button>
@@ -549,3 +557,16 @@ defineExpose({ focusCommentInput });
 		/>
 	</section>
 </template>
+
+<style scoped>
+/* 답글 등록 단추는 초점을 지키려고 aria-disabled 를 쓰지만 보이는 모습은 disabled 와 같게 둔다 */
+.reply-form .ui-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+.reply-form .ui-button--accent[aria-disabled='true']:hover {
+	border-color: var(--accent-strong);
+	background: var(--accent-strong);
+}
+</style>
