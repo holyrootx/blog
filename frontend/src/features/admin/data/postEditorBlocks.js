@@ -231,7 +231,28 @@ export function toEditorBlocks(markdown) {
 	let paragraph = [];
 	// 이어진 목록 줄의 들여쓰기 칸 수. 더 들여 쓴 줄이 한 단계 깊은 항목이다
 	let listColumns = [];
-	let lastRootBulletColumn = null;
+	let lastRootDashColumn = null;
+
+	/**
+	 * 빈 줄 뒤 같은 열에서 다시 시작한 맨 바깥 "-" 목록(글머리·할 일)은 앞 "-" 목록과 구분해 둔다.
+	 * 앞 목록의 하위 항목이 끝난 뒤에도 같다. 저장할 때 둘을 한 줄 개행으로 이어 쓰므로,
+	 * 구분이 없으면 다른 문단만 고쳐 저장해도 공개 화면의 두 목록이 하나로 합쳐진다.
+	 */
+	function separateDashList(index, indent) {
+		if (indent !== 0) {
+			return;
+		}
+
+		const followsBlank = index > 0 && !lines[index - 1].trim();
+		const previousRoot = blocks.findLast(block => block.indent === 0);
+
+		if (followsBlank && listColumns[0] === lastRootDashColumn
+			&& isListType(previousRoot?.type) && previousRoot.type !== 'ordered') {
+			blocks.push(createBlock('paragraph', { listSeparator: true }));
+		}
+
+		lastRootDashColumn = listColumns[0];
+	}
 
 	function listLevel(line) {
 		const spaces = line.replace(/\t/g, '    ').match(/^ */)[0].length;
@@ -387,8 +408,10 @@ export function toEditorBlocks(markdown) {
 		const todo = lead.match(/^[-*+]\s\[([ xX])\](?:\s(.*))?$/);
 		if (todo) {
 			flushParagraph();
+			const indent = listLevel(line);
+			separateDashList(index, indent);
 			blocks.push(createBlock('todo', {
-				indent: listLevel(line), checked: todo[1].toLowerCase() === 'x', text: todo[2] ?? '',
+				indent, checked: todo[1].toLowerCase() === 'x', text: todo[2] ?? '',
 			}));
 			continue;
 		}
@@ -397,15 +420,7 @@ export function toEditorBlocks(markdown) {
 		if (bullet) {
 			flushParagraph();
 			const indent = listLevel(line);
-			if (indent === 0) {
-				// 같은 열에서 다시 시작한 글머리 목록은 앞 목록의 하위 항목이 끝난 뒤에도 구분한다.
-				const followsBlank = index > 0 && !lines[index - 1].trim();
-				if (followsBlank && listColumns[0] === lastRootBulletColumn
-					&& blocks.findLast(block => block.indent === 0)?.type === 'bullet') {
-					blocks.push(createBlock('paragraph', { listSeparator: true }));
-				}
-				lastRootBulletColumn = listColumns[0];
-			}
+			separateDashList(index, indent);
 			blocks.push(createBlock('bullet', { indent, text: bullet[1] }));
 			continue;
 		}
