@@ -1,7 +1,7 @@
 <script setup>
 import { ref } from 'vue';
 
-defineProps({
+const props = defineProps({
 	modelValue: { type: String, default: '' },
 	maxLength: { type: Number, default: 1000 },
 	rows: { type: Number, default: 3 },
@@ -13,10 +13,17 @@ const emit = defineEmits(['update:modelValue', 'save', 'cancel']);
 const input = ref(null);
 // 폼을 연 쪽이 초점을 정한다. 처음 그려질 때 스스로 초점을 가져가지 않는다
 defineExpose({ focus: (options) => input.value?.focus(options) });
+
+// 저장 단추는 보내는 동안에도 초점을 지키려고 aria-disabled 를 쓴다. 그사이 다시 누른 것은 여기서 막는다
+function save() {
+	if (!props.pending) {
+		emit('save');
+	}
+}
 </script>
 
 <template>
-	<form class="comment-edit" @submit.prevent="emit('save')">
+	<form class="comment-edit" @submit.prevent="save">
 		<textarea
 			ref="input"
 			:value="modelValue"
@@ -34,7 +41,8 @@ defineExpose({ focus: (options) => input.value?.focus(options) });
 			<button
 				class="comment__action comment__action--strong"
 				type="submit"
-				:disabled="pending || modelValue.trim() === ''"
+				:disabled="modelValue.trim() === ''"
+				:aria-disabled="pending"
 			>{{ pending ? '저장 중…' : '저장' }}</button>
 		</div>
 	</form>
