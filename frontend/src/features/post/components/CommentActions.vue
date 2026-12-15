@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import CommentActionIcon from './CommentActionIcon.vue';
 
 const props = defineProps({
@@ -22,6 +22,7 @@ const canReport = computed(() => props.signedIn && !props.comment.deleted && !pr
 const canManage = computed(() => props.signedIn && !props.comment.deleted && props.comment.mine);
 const reported = computed(() => Boolean(props.comment.reportedByMe));
 const deleteButton = ref(null);
+const cancelButton = ref(null);
 
 // 반응·지우기 단추는 보내는 동안에도 초점을 지키려고 disabled 대신 aria-disabled 를 쓴다.
 // 그사이 다시 누른 것은 여기서 막아, 부모가 함께 보내는 새로고침 취소 같은 일도 다시 일어나지 않게 한다
@@ -38,7 +39,7 @@ function confirmDelete() {
 }
 
 // 지우는 중에 확인 줄이 닫히면(실패) 누르던 '지우기'가 사라져 초점이 문서로 떨어진다.
-// 그때만 다시 나타난 '삭제'로 돌려준다. 사용자가 옮긴 초점과 '취소'로 닫은 경우는 건드리지 않는다
+// 그때만 다시 나타난 '삭제'로 돌려준다. 사용자가 옮긴 초점은 건드리지 않고, '취소'로 닫는 경우는 cancelDelete 가 맡는다
 watch([() => props.deleting, () => props.deletePending], ([deleting], [wasDeleting, wasPending]) => {
 	if (deleting || !wasDeleting || !wasPending) {
 		return;
@@ -48,6 +49,32 @@ watch([() => props.deleting, () => props.deletePending], ([deleting], [wasDeleti
 		deleteButton.value.focus();
 	}
 }, { flush: 'post' });
+
+function isFocusLost() {
+	const active = document.activeElement;
+	return active === null || active === document.body;
+}
+
+// '삭제'로 확인 줄을 열거나 '취소'로 닫으면 누른 단추가 사라져 초점이 문서로 떨어진다.
+// 누른 단추에 초점이 있었고 바뀐 뒤에도 초점을 잃은 채일 때만 새로 나타난 단추로 옮긴다.
+// 열 때는 '지우기'가 아닌 '취소'로 보내, Enter 를 한 번 더 눌러도 지워지지 않게 한다
+async function askDelete(event) {
+	const hadFocus = document.activeElement === event.currentTarget;
+	emit('ask-delete');
+	await nextTick();
+	if (hadFocus && props.deleting && isFocusLost()) {
+		cancelButton.value?.focus();
+	}
+}
+
+async function cancelDelete(event) {
+	const hadFocus = document.activeElement === event.currentTarget;
+	emit('cancel-delete');
+	await nextTick();
+	if (hadFocus && !props.deleting && isFocusLost()) {
+		deleteButton.value?.focus();
+	}
+}
 </script>
 
 <template>
@@ -119,9 +146,9 @@ watch([() => props.deleting, () => props.deletePending], ([deleting], [wasDeleti
 					:aria-disabled="deletePending"
 					@click="confirmDelete"
 				>{{ deletePending ? '지우는 중…' : '지우기' }}</button>
-				<button class="comment__action" type="button" @click="emit('cancel-delete')">취소</button>
+				<button ref="cancelButton" class="comment__action" type="button" @click="cancelDelete">취소</button>
 			</template>
-			<button v-else ref="deleteButton" class="comment__action" type="button" @click="emit('ask-delete')">
+			<button v-else ref="deleteButton" class="comment__action" type="button" @click="askDelete">
 				삭제
 			</button>
 		</template>
