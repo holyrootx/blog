@@ -537,6 +537,7 @@ async function saveReply(entry) {
 	}
 }
 
+// '지우기'는 보내는 동안에도 초점을 지키려고 disabled 대신 aria-disabled 를 쓴다. 그사이 누른 것은 이 가드가 막는다
 async function confirmDeleteReply(entry) {
 	if (replyMutationPending.value) {
 		return;
@@ -561,6 +562,41 @@ async function confirmDeleteReply(entry) {
 			deletingReply.value = false;
 		}
 	}
+}
+
+const replyDeleteButtons = ref([]);
+const replyDeleteCancelButtons = ref([]);
+
+// 답글 '삭제'로 확인 줄을 열거나 '취소'로 닫으면 누른 단추가 v-if 로 사라져 초점이 문서로 떨어진다(공개 댓글 확인 줄과 같다).
+// 누른 단추에 초점이 있었고 바뀐 뒤에도 초점을 잃은 채일 때만 같은 줄의 새 단추로 옮긴다.
+// 열 때는 '지우기'가 아닌 '취소'로 보내, Enter 를 한 번 더 눌러도 지워지지 않게 한다
+async function askDeleteReply(entry, event) {
+	const row = event.currentTarget.parentElement;
+	const hadFocus = document.activeElement === event.currentTarget;
+	deletingReplyId.value = entry.id;
+	await nextTick();
+	if (hadFocus && deletingReplyId.value === entry.id) {
+		focusLostWithinRow(row, replyDeleteCancelButtons.value);
+	}
+}
+
+async function cancelDeleteReply(entry, event) {
+	const row = event.currentTarget.parentElement;
+	const hadFocus = document.activeElement === event.currentTarget;
+	deletingReplyId.value = null;
+	await nextTick();
+	if (hadFocus && deletingReplyId.value !== entry.id) {
+		focusLostWithinRow(row, replyDeleteButtons.value);
+	}
+}
+
+// v-for 안의 ref 는 모든 글의 단추를 담으므로, 열고 닫아도 그대로 남는 그 글의 단추 줄 안에서 고른다
+function focusLostWithinRow(row, buttons) {
+	const active = document.activeElement;
+	if (active !== null && active !== document.body) {
+		return;
+	}
+	buttons.find(button => row.contains(button))?.focus();
 }
 
 function canReply(entry) {
@@ -768,14 +804,24 @@ function resetForms() {
 											<button
 												class="comment__action comment__action--danger"
 												type="button"
-												:disabled="replyMutationPending"
+												:aria-disabled="replyMutationPending"
 												@click="confirmDeleteReply(entry)"
 											>{{ deletingReply ? '지우는 중…' : '지우기' }}</button>
-											<button class="comment__action" type="button" @click="deletingReplyId = null">취소</button>
+											<button
+												ref="replyDeleteCancelButtons"
+												class="comment__action"
+												type="button"
+												@click="cancelDeleteReply(entry, $event)"
+											>취소</button>
 										</template>
 										<template v-else>
 											<button class="comment__action" type="button" @click="openReplyEdit(entry)">수정</button>
-											<button class="comment__action" type="button" @click="deletingReplyId = entry.id">삭제</button>
+											<button
+												ref="replyDeleteButtons"
+												class="comment__action"
+												type="button"
+												@click="askDeleteReply(entry, $event)"
+											>삭제</button>
 										</template>
 									</div>
 								</div>
@@ -860,5 +906,11 @@ function resetForms() {
 .reply-form .ui-button--accent[aria-disabled='true']:hover {
 	border-color: var(--accent);
 	background: var(--accent-strong);
+}
+
+/* 운영자 답글의 '지우기'도 같은 이유로 aria-disabled 를 쓴다(누름은 confirmDeleteReply 가 막는다).
+	 모습은 disabled 와 같게 둔다: _post.scss 의 .comment__action:disabled 굵기 */
+.guestbook-reply .comment__action[aria-disabled='true'] {
+	font-weight: 600;
 }
 </style>
