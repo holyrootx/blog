@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 
 import CommentActions from '../../post/components/CommentActions.vue';
@@ -319,6 +319,29 @@ function cancelEdit() {
 	editingId.value = null;
 }
 
+const editForm = ref(null);
+
+// 내 글의 '수정'을 누르면 그 단추가 수정 폼으로 바뀌며 사라져 초점이 문서로 떨어진다(공개 댓글 수정 폼과 같다).
+// 열린 폼의 입력란으로 옮긴다
+function openEdit(entry) {
+	startEdit(entry);
+	focusOpenedForm(editForm, () => editingId.value === entry.id);
+}
+
+// v-for 안의 ref는 배열이지만 열린 폼은 하나다. 그려지기 전에 다른 대상을 열었거나 닫았으면 손대지 않는다
+function focusOpenedForm(formRef, isStillOpen) {
+	if (!isStillOpen()) {
+		return;
+	}
+	nextTick(() => {
+		if (!isStillOpen()) {
+			return;
+		}
+		const form = Array.isArray(formRef.value) ? formRef.value[0] : formRef.value;
+		form?.focus();
+	});
+}
+
 async function saveEdit(entry) {
 	const content = editDraft.value.trim();
 	if (!content || editPending.value) {
@@ -464,6 +487,15 @@ function openReply(entry) {
 function cancelReply() {
 	replyFormGeneration += 1;
 	replyTargetId.value = null;
+}
+
+const replyEditForm = ref(null);
+
+// 운영자 답글의 '수정'도 같은 이유로 입력란으로 옮긴다. 새 답글을 여는 '답글'은 그 단추가 남아
+// 초점을 잃지 않으므로 openReply 를 그대로 쓴다
+function openReplyEdit(entry) {
+	openReply(entry);
+	focusOpenedForm(replyEditForm, () => replyTargetId.value === entry.id);
 }
 
 async function saveReply(entry) {
@@ -666,6 +698,7 @@ function resetForms() {
 								</p>
 								<CommentEditForm
 									v-else-if="editingId === entry.id"
+									ref="editForm"
 									v-model="editDraft"
 									:max-length="maxLength"
 									:rows="3"
@@ -696,7 +729,7 @@ function resetForms() {
 									:delete-pending="deletePending"
 									@reply="openReply(entry)"
 									@report="openReport(entry)"
-									@edit="startEdit(entry)"
+									@edit="openEdit(entry)"
 									@ask-delete="askDelete(entry)"
 									@confirm-delete="confirmDelete(entry)"
 									@cancel-delete="cancelDelete"
@@ -717,6 +750,7 @@ function resetForms() {
 									</div>
 									<CommentEditForm
 										v-if="replyTargetId === entry.id"
+										ref="replyEditForm"
 										v-model="replyDraft"
 										:max-length="maxLength"
 										:rows="2"
@@ -740,7 +774,7 @@ function resetForms() {
 											<button class="comment__action" type="button" @click="deletingReplyId = null">취소</button>
 										</template>
 										<template v-else>
-											<button class="comment__action" type="button" @click="openReply(entry)">수정</button>
+											<button class="comment__action" type="button" @click="openReplyEdit(entry)">수정</button>
 											<button class="comment__action" type="button" @click="deletingReplyId = entry.id">삭제</button>
 										</template>
 									</div>
