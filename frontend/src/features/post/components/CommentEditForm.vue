@@ -1,4 +1,6 @@
 <script setup>
+import { ref } from 'vue';
+
 defineProps({
 	modelValue: { type: String, default: '' },
 	maxLength: { type: Number, default: 1000 },
@@ -8,11 +10,15 @@ defineProps({
 	error: { type: String, default: '' },
 });
 const emit = defineEmits(['update:modelValue', 'save', 'cancel']);
+const input = ref(null);
+// 폼을 연 쪽이 초점을 정한다. 처음 그려질 때 스스로 초점을 가져가지 않는다
+defineExpose({ focus: (options) => input.value?.focus(options) });
 </script>
 
 <template>
 	<form class="comment-edit" @submit.prevent="emit('save')">
 		<textarea
+			ref="input"
 			:value="modelValue"
 			class="comment-edit__input"
 			:rows="rows"

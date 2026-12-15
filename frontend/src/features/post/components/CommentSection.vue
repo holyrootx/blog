@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, toRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import CommentComposer from './CommentComposer.vue';
 import CommentActions from './CommentActions.vue';
@@ -91,6 +91,7 @@ const composer = ref(null);
 const replyInput = ref(null);
 const signinBox = ref(null);
 const targetStatus = ref(null);
+const editForm = ref(null);
 const showBottomAd = false;
 const commentPlaceholder = computed(() => props.comments.placeholder ?? '');
 const commentMaxLength = computed(() => props.comments.maxLength ?? 1000);
@@ -144,6 +145,25 @@ const {
 	cancelDelete,
 	confirmDelete,
 } = useCommentManagement({ postId: toRef(props, 'postId'), items, total, member });
+
+// '수정'을 누르면 그 단추가 수정 폼으로 바뀌며 사라져 초점이 문서로 떨어진다.
+// 답글 폼을 열 때처럼 열린 폼의 입력란으로 옮긴다. 그사이 다른 대상을 열었거나 닫았으면 손대지 않는다
+function openEdit(target) {
+	startEdit(target);
+	if (editingId.value !== target.id) {
+		return;
+	}
+	nextTick(() => {
+		if (editingId.value === target.id) {
+			currentEditForm()?.focus();
+		}
+	});
+}
+
+function currentEditForm() {
+	// v-for 안의 ref는 배열이지만 열린 수정 폼은 하나다
+	return Array.isArray(editForm.value) ? editForm.value[0] : editForm.value;
+}
 
 function avatarInitial(name) {
 	return Array.from(name ?? '')[0] ?? '';
@@ -377,6 +397,7 @@ defineExpose({ focusCommentInput });
 						</div>
 						<CommentEditForm
 							v-if="editingId === comment.id"
+							ref="editForm"
 							v-model="editDraft"
 							:max-length="commentMaxLength"
 							:rows="3"
@@ -399,7 +420,7 @@ defineExpose({ focusCommentInput });
 							@react="changeComment(reactToComment, comment, $event)"
 							@reply="toggleReply(comment.id)"
 							@report="openReport(comment)"
-							@edit="startEdit(comment)"
+							@edit="openEdit(comment)"
 							@ask-delete="askDelete(comment)"
 							@confirm-delete="changeComment(confirmDelete, comment)"
 							@cancel-delete="cancelDelete"
@@ -432,6 +453,7 @@ defineExpose({ focusCommentInput });
 							</div>
 							<CommentEditForm
 								v-if="editingId === reply.id"
+								ref="editForm"
 								v-model="editDraft"
 								:max-length="commentMaxLength"
 								:rows="2"
@@ -453,7 +475,7 @@ defineExpose({ focusCommentInput });
 								:delete-pending="deletePending"
 								@react="changeComment(reactToComment, reply, $event)"
 								@report="openReport(reply)"
-								@edit="startEdit(reply)"
+								@edit="openEdit(reply)"
 								@ask-delete="askDelete(reply)"
 								@confirm-delete="changeComment(confirmDelete, reply, comment)"
 								@cancel-delete="cancelDelete"
