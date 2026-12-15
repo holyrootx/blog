@@ -803,7 +803,8 @@ function resetForms() {
 										<button
 											class="ui-button ui-button--accent"
 											type="submit"
-											:disabled="replyPending || replyDraft.trim() === ''"
+											:disabled="replyDraft.trim() === ''"
+											:aria-disabled="replyPending"
 										>{{ replyPending ? '등록 중' : '답글 등록' }}</button>
 									</div>
 								</div>
@@ -847,3 +848,17 @@ function resetForms() {
 		/>
 	</main>
 </template>
+
+<style scoped>
+/* 운영자 새 답글의 '답글 등록'은 보내는 동안에도 초점을 지키려고 aria-disabled 를 쓴다(누름은 saveReply 가 막는다).
+	 모습은 disabled 와 같게 둔다: .ui-button:disabled 의 흐림·커서, disabled 에도 걸리는 .ui-button:hover 의 테두리 */
+.reply-form .ui-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+.reply-form .ui-button--accent[aria-disabled='true']:hover {
+	border-color: var(--accent);
+	background: var(--accent-strong);
+}
+</style>
