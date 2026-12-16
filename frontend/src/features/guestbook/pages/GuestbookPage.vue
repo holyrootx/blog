@@ -128,9 +128,74 @@ async function load(entryId = null) {
 	}
 }
 
-function retryLoad() {
-	return load(toId(route.query.entry));
+// '다시 시도'는 누르면 load 가 오류를 비우는 즉시 그 줄과 함께 사라져 초점이 문서로 떨어진다(첫 조회 실패와 다른 쪽 실패 둘 다).
+// 댓글 목록과 같은 규칙으로, 누른 단추가 초점을 잃었을 때만 받는 동안 방명록 영역이 초점을 맡고
+// 다시 실패하면 새 '다시 시도'로, 성공하면 방명록 제목으로 넘긴다. 그사이 사용자가 옮긴 초점에는 손대지 않는다.
+// 목록만 감싼 요소가 없어 이미 aria-busy 를 단 main 이 맡는다.
+// 단위 시험은 이 스크립트를 nextTick·document 없이 돌리고 load 도 부르므로 둘은 '다시 시도'를 누른 뒤에만 쓴다
+const guestbookRegion = ref(null);
+const guestbookTitle = ref(null);
+const listRetryButton = ref(null);
+const isRegionHoldingFocus = ref(false);
+let isRetryFocusPending = false;
+
+// 템플릿의 분기와 같은 순서로 판단한다
+const listState = computed(() => {
+	if (loading.value) {
+		return 'loading';
+	}
+	return loadError.value ? 'error' : 'ready';
+});
+
+function isFocusLost() {
+	return document.activeElement === null || document.activeElement === document.body;
 }
+
+async function retryLoad(event) {
+	isRetryFocusPending = document.activeElement === event.currentTarget;
+	void load(toId(route.query.entry));
+	await nextTick();
+	// 다시 받기로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (listState.value !== 'loading') {
+		isRetryFocusPending = false;
+	}
+}
+
+function releaseRegionFocus() {
+	isRegionHoldingFocus.value = false;
+}
+
+watch(listState, async (next) => {
+	if (!isRetryFocusPending) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLost()) {
+			isRetryFocusPending = false;
+			return;
+		}
+		isRegionHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLost()) {
+			guestbookRegion.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 화면을 떠났으면 임시 초점 자리를 남기지 않는다
+		if (!guestbookRegion.value || document.activeElement !== guestbookRegion.value) {
+			isRegionHoldingFocus.value = false;
+			isRetryFocusPending = false;
+		}
+		return;
+	}
+	isRetryFocusPending = false;
+	if (!guestbookRegion.value || document.activeElement !== guestbookRegion.value) {
+		return;
+	}
+	if (next === 'error') {
+		listRetryButton.value?.focus({ preventScroll: true });
+	} else {
+		guestbookTitle.value?.focus({ preventScroll: true });
+	}
+}, { flush: 'post' });
 
 /**
  * 알림으로 찾아온 글을 보인다. 오래된 글은 뒤쪽에 있어서 몇 쪽인지는 서버가 골라 준다.
@@ -630,10 +695,16 @@ function resetForms() {
 </script>
 
 <template>
-	<main class="public-shell__main guestbook" :aria-busy="loading">
+	<main
+		ref="guestbookRegion"
+		class="public-shell__main guestbook"
+		:aria-busy="loading"
+		:tabindex="isRegionHoldingFocus ? -1 : undefined"
+		@blur="releaseRegionFocus"
+	>
 		<div class="guestbook__inner">
 			<header class="guestbook__head">
-				<h1 class="guestbook__title">방명록</h1>
+				<h1 ref="guestbookTitle" class="guestbook__title" tabindex="-1">방명록</h1>
 				<span v-if="!loaded" class="ui-skeleton guestbook__count-skeleton" aria-hidden="true"></span>
 				<p v-else class="guestbook__count">{{ totalElements }}개</p>
 				<p class="guestbook__note">로그인한 회원만 남길 수 있고, 비밀글은 쓴 사람과 운영자만 봅니다.</p>
@@ -676,7 +747,7 @@ function resetForms() {
 
 			<div v-if="!loaded && loadError" class="comments__feedback guestbook__feedback">
 				<p class="comment-reaction__error" role="alert">{{ loadError }}</p>
-				<button type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
+				<button ref="listRetryButton" type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
 			</div>
 
 			<div v-else-if="!loaded || (loading && entries.length === 0)" class="guestbook__skeleton" aria-hidden="true">
@@ -691,9 +762,10 @@ function resetForms() {
 			</div>
 
 			<template v-else>
+				<!-- 위의 첫 조회 실패 줄과 함께 그려지지 않으므로 같은 ref 를 쓴다 -->
 				<div v-if="loadError" class="comments__feedback guestbook__feedback">
 					<p class="comment-reaction__error" role="alert">{{ loadError }}</p>
-					<button type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
+					<button ref="listRetryButton" type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
 				</div>
 
 				<p v-if="entries.length === 0 && totalElements === 0 && !loadError" class="guestbook__empty">
@@ -912,5 +984,11 @@ function resetForms() {
 	 모습은 disabled 와 같게 둔다: _post.scss 의 .comment__action:disabled 굵기 */
 .guestbook-reply .comment__action[aria-disabled='true'] {
 	font-weight: 600;
+}
+
+/* 목록을 다시 받은 뒤 초점을 이어받는 제목. 공개 홈 제목과 같은 테두리로 자리를 보인다 */
+.guestbook__title:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 4px;
 }
 </style>
