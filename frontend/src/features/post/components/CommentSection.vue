@@ -165,6 +165,77 @@ function currentEditForm() {
 	return Array.isArray(editForm.value) ? editForm.value[0] : editForm.value;
 }
 
+// '다시 시도'는 누르면 오류 줄과 함께 사라지고 '댓글 새로고침'은 받는 동안 disabled 가 되어 초점이 문서로 떨어진다.
+// 관리자 댓글 목록과 같은 규칙으로, 누른 단추가 초점을 잃었을 때만 받는 동안 댓글 영역이 초점을 맡고
+// 다시 실패하면 새 '다시 시도'로, 성공하면 공개 홈 영역처럼 제목으로 넘긴다. 그사이 사용자가 옮긴 초점에는 손대지 않는다.
+// 단위 시험은 이 스크립트를 nextTick·document 없이 돌리므로 둘은 함수 안에서만 쓴다
+const commentsSection = ref(null);
+const commentsTitle = ref(null);
+const reloadRetryButton = ref(null);
+const isSectionHoldingFocus = ref(false);
+// 초점을 가진 채 눌린 단추. 받는 동안만 기억한다
+let pressedReloadButton = null;
+
+// 템플릿의 분기와 같은 순서로 판단한다
+const listState = computed(() => {
+	if (props.initialLoading || props.refreshing) {
+		return 'loading';
+	}
+	return props.loadError ? 'error' : 'ready';
+});
+
+function isFocusLeaving() {
+	const active = document.activeElement;
+	// disabled 가 된 '댓글 새로고침'의 초점은 브라우저가 다음 렌더링에서야 거두므로 이미 잃은 것으로 본다
+	return active === null || active === document.body || active === pressedReloadButton;
+}
+
+async function reloadComments(event) {
+	pressedReloadButton = document.activeElement === event.currentTarget ? event.currentTarget : null;
+	emit('reload');
+	await nextTick();
+	// 다시 받기로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (listState.value !== 'loading') {
+		pressedReloadButton = null;
+	}
+}
+
+function releaseSectionFocus() {
+	isSectionHoldingFocus.value = false;
+}
+
+watch(listState, async (next) => {
+	if (pressedReloadButton === null) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLeaving()) {
+			pressedReloadButton = null;
+			return;
+		}
+		isSectionHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLeaving()) {
+			commentsSection.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 영역이 사라졌으면 임시 초점 자리를 남기지 않는다
+		if (!commentsSection.value || document.activeElement !== commentsSection.value) {
+			isSectionHoldingFocus.value = false;
+			pressedReloadButton = null;
+		}
+		return;
+	}
+	pressedReloadButton = null;
+	if (!commentsSection.value || document.activeElement !== commentsSection.value) {
+		return;
+	}
+	if (next === 'error') {
+		reloadRetryButton.value?.focus({ preventScroll: true });
+	} else {
+		commentsTitle.value?.focus({ preventScroll: true });
+	}
+}, { flush: 'post' });
+
 function avatarInitial(name) {
 	return Array.from(name ?? '')[0] ?? '';
 }
@@ -295,18 +366,25 @@ defineExpose({ focusCommentInput });
 </script>
 
 <template>
-	<section class="comments" aria-labelledby="comments-title" :aria-busy="initialLoading || refreshing || loading">
+	<section
+		ref="commentsSection"
+		class="comments"
+		aria-labelledby="comments-title"
+		:aria-busy="initialLoading || refreshing || loading"
+		:tabindex="isSectionHoldingFocus ? -1 : undefined"
+		@blur="releaseSectionFocus"
+	>
 		<div class="comments__header">
-			<h2 id="comments-title" class="comments__title">댓글</h2>
+			<h2 id="comments-title" ref="commentsTitle" class="comments__title" tabindex="-1">댓글</h2>
 			<span v-if="initialLoading" class="ui-skeleton comments__count-skeleton" aria-hidden="true"></span>
 			<span v-else-if="!loadError || items.length" class="comments__count">{{ total }}</span>
 			<span class="comments__note">이 글에 남겨진 이야기</span>
-			<button type="button" class="ui-button comments__refresh" :disabled="initialLoading || refreshing || mutations > 0" @click="emit('reload')">댓글 새로고침</button>
+			<button type="button" class="ui-button comments__refresh" :disabled="initialLoading || refreshing || mutations > 0" @click="reloadComments">댓글 새로고침</button>
 		</div>
 
 		<div v-if="loadError" class="comments__feedback">
 			<p class="comment-reaction__error" role="alert">{{ loadError }}</p>
-			<button type="button" class="ui-button" :disabled="initialLoading || refreshing || mutations > 0" @click="emit('reload')">다시 시도</button>
+			<button ref="reloadRetryButton" type="button" class="ui-button" :disabled="initialLoading || refreshing || mutations > 0" @click="reloadComments">다시 시도</button>
 		</div>
 		<p v-if="refreshing" class="comments__note" role="status">댓글을 새로 불러오는 중…</p>
 
@@ -590,5 +668,11 @@ defineExpose({ focusCommentInput });
 .reply-form .ui-button--accent[aria-disabled='true']:hover {
 	border-color: var(--accent-strong);
 	background: var(--accent-strong);
+}
+
+/* 목록을 다시 받은 뒤 초점을 이어받는 제목. 공개 홈 영역 제목과 같은 테두리로 자리를 보인다 */
+.comments__title:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 4px;
 }
 </style>
