@@ -1256,10 +1256,17 @@
 }
 
 .comment__action:hover,
-.comment__action:focus-visible,
 .comment__action--active {
 	color: var(--accent-dark);
 	outline: none;
+}
+
+/* 키보드 초점을 글자색만으로 보이면 처음부터 --accent-dark 인 '지우기'(--danger)는 아무것도 바뀌지 않는다.
+	 색은 전처럼 바꾸고 .post-table:focus-visible 처럼 테두리를 더한다 */
+.comment__action:focus-visible {
+	color: var(--accent-dark);
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
 }
 
 .comment__action--active {
