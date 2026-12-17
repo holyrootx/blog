@@ -8,6 +8,7 @@ import { chromium } from 'playwright';
 // 방명록 목록의 '다시 시도'는 누르면 오류 줄과 함께 사라져 초점이 문서(BODY)로 떨어졌다.
 // 첫 조회가 실패했을 때도, 목록을 받은 뒤 다른 쪽이 실패했을 때도 같았고, 성공하거나 다시 실패해도 그대로였다.
 // 받는 동안은 방명록 영역이, 다시 실패하면 새 '다시 시도'가, 성공하면 방명록 제목이 초점을 이어받아야 한다.
+// 다만 알림으로 찾아온 글을 드러낸 성공이면 화면이 그 글에 있으므로 그 글이 초점을 받는다.
 // Chrome 은 사라진 단추 자리를 다음 Tab 의 출발점으로 기억하므로 Tab 도착지가 아니라 activeElement 로 판정한다.
 let server, browser, page, errors, guestbookGets, answers, arrived, release;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
@@ -21,6 +22,8 @@ const lists = {
 	fresh: listOf([entry(4), entry(3), entry(2)], 3, 1),
 	firstOfTwo: listOf([entry(3), entry(2)], 11, 2),
 	secondOfTwo: listOf([entry(1)], 11, 2, 1),
+	// 알림의 글(12)이 10개 중 9번째라 라우터가 그 글까지 스크롤하면 제목은 화면 밖에 있다
+	tall: listOf([20, 19, 18, 17, 16, 15, 14, 13, 12, 11].map(entry), 10, 1),
 };
 const nextFrames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 const focused = () => page.evaluate(() => {
@@ -31,8 +34,28 @@ const focused = () => page.evaluate(() => {
 	if (active.matches('main.guestbook')) {
 		return 'MAIN:방명록 영역';
 	}
+	if (/^guestbook-\d+$/.test(active.id)) {
+		return `ENTRY:${active.id}`;
+	}
 	return `${active.tagName}:${(active.getAttribute('aria-label') || active.textContent).trim().replace(/\s+/g, ' ')}`;
 });
+const inView = locator => locator.evaluate(element => {
+	const box = element.getBoundingClientRect();
+	return box.bottom > 0 && box.top < innerHeight;
+});
+// 라우터는 해시의 글까지 부드럽게 스크롤하므로 scrollY 가 멈춘 뒤에 잰다
+async function settleScroll() {
+	let last = -1;
+	for (let frame = 0; frame < 40; frame += 1) {
+		await nextFrames();
+		const now = await page.evaluate(() => scrollY);
+		if (now === last) {
+			return now;
+		}
+		last = now;
+	}
+	return last;
+}
 
 before(async () => {
 	server = await createServer({ root: process.env.TEST_APP_ROOT || fileURLToPath(new URL('..', import.meta.url)), configFile: false,
@@ -190,4 +213,52 @@ test("초점 없이 누른 '다시 시도'는 받는 동안과 성공 뒤에 초
 	assert.deepEqual({ loading, done: await focused(), tabindex: await region.getAttribute('tabindex') },
 		{ loading: before, done: before, tabindex: null });
 	assert.notEqual(before, 'BODY');
+});
+
+// 알림 링크(?entry=)로 와서 첫 조회가 실패하면, 다시 받기에 성공한 뒤에야 라우터가 대상 글까지 스크롤한다.
+// 그때 화면 밖 제목이 초점을 받으면 다음 Tab 한 번에 화면이 맨 위로 뛰어 찾아온 글이 사라진다
+async function openEntryFailure(entryId) {
+	answers = ['fail', 'hold'];
+	await page.goto(`${server.resolvedUrls.local[0]}guestbook?entry=${entryId}`);
+	const region = page.locator('main.guestbook');
+	const retry = region.getByRole('button', { name: '다시 시도', exact: true });
+	await retry.waitFor();
+	return { region, retry };
+}
+
+test("알림 링크로 와서 첫 조회가 실패한 뒤 '다시 시도'가 대상 글을 드러내면 그 글이 초점을 받고 다음 Tab 에도 화면이 그대로다", async () => {
+	const { region, retry } = await openEntryFailure(12);
+	const target = page.locator('#guestbook-12');
+	const loading = await pressAndHold(retry);
+	release('tall');
+	await target.waitFor();
+	await page.waitForFunction(() => location.hash === '#guestbook-12' && scrollY > 0);
+	const scrolled = await settleScroll();
+	const done = { focus: await focused(), shown: await inView(target), tabindex: await target.getAttribute('tabindex') };
+	await page.keyboard.press('Tab');
+	const afterTab = {
+		scrollY: await settleScroll(),
+		shown: await inView(target),
+		// 다음 Tab 은 대상 글 안이나 그 뒤로 이어져야 한다
+		insideOrAfter: await target.evaluate(element => element.contains(document.activeElement)
+			|| Boolean(element.compareDocumentPosition(document.activeElement) & Node.DOCUMENT_POSITION_FOLLOWING)),
+		tabindex: await target.getAttribute('tabindex'),
+	};
+	assert.deepEqual({ loading, done, afterTab, gets: guestbookGets, region: await region.getAttribute('tabindex') }, {
+		loading: 'MAIN:방명록 영역',
+		done: { focus: 'ENTRY:guestbook-12', shown: true, tabindex: '-1' },
+		afterTab: { scrollY: scrolled, shown: true, insideOrAfter: true, tabindex: null },
+		gets: 2, region: null,
+	});
+});
+
+test("알림 링크의 글이 목록에 없으면 '다시 시도'가 성공한 뒤 초점은 지금처럼 방명록 제목이 받는다", async () => {
+	const { region, retry } = await openEntryFailure(99);
+	const loading = await pressAndHold(retry);
+	release('one');
+	await region.getByText('알림의 방명록 글을 찾을 수 없습니다. 지워졌거나 가려진 글일 수 있습니다.', { exact: true }).waitFor();
+	await nextFrames();
+	assert.deepEqual({ loading, done: await focused(), ring: await titleRing(region), gets: guestbookGets,
+		tabindex: await region.getAttribute('tabindex') },
+	{ loading: 'MAIN:방명록 영역', done: 'H1:방명록', ring: 'solid', gets: 2, tabindex: null });
 });

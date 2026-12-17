@@ -130,13 +130,16 @@ async function load(entryId = null) {
 
 // '다시 시도'는 누르면 load 가 오류를 비우는 즉시 그 줄과 함께 사라져 초점이 문서로 떨어진다(첫 조회 실패와 다른 쪽 실패 둘 다).
 // 댓글 목록과 같은 규칙으로, 누른 단추가 초점을 잃었을 때만 받는 동안 방명록 영역이 초점을 맡고
-// 다시 실패하면 새 '다시 시도'로, 성공하면 방명록 제목으로 넘긴다. 그사이 사용자가 옮긴 초점에는 손대지 않는다.
-// 목록만 감싼 요소가 없어 이미 aria-busy 를 단 main 이 맡는다.
+// 다시 실패하면 새 '다시 시도'로, 성공하면 방명록 제목으로(알림으로 찾아온 글을 드러냈으면 그 글로) 넘긴다.
+// 그사이 사용자가 옮긴 초점에는 손대지 않는다. 목록만 감싼 요소가 없어 이미 aria-busy 를 단 main 이 맡는다.
 // 단위 시험은 이 스크립트를 nextTick·document 없이 돌리고 load 도 부르므로 둘은 '다시 시도'를 누른 뒤에만 쓴다
 const guestbookRegion = ref(null);
 const guestbookTitle = ref(null);
 const listRetryButton = ref(null);
 const isRegionHoldingFocus = ref(false);
+// 초점을 넘겨받은 대상 글. 모든 글이 마우스 클릭에도 초점을 받지 않도록 넘겨받은 동안 그 글에만 tabindex 를 준다.
+// 다음 조회가 대상(targetId)을 비우면 blur 없이 사라진 경우에도 tabindex 가 남지 않는다
+const entryHoldingFocusId = ref(null);
 let isRetryFocusPending = false;
 
 // 템플릿의 분기와 같은 순서로 판단한다
@@ -163,6 +166,10 @@ async function retryLoad(event) {
 
 function releaseRegionFocus() {
 	isRegionHoldingFocus.value = false;
+}
+
+function releaseEntryFocus() {
+	entryHoldingFocusId.value = null;
 }
 
 watch(listState, async (next) => {
@@ -192,9 +199,27 @@ watch(listState, async (next) => {
 	}
 	if (next === 'error') {
 		listRetryButton.value?.focus({ preventScroll: true });
-	} else {
-		guestbookTitle.value?.focus({ preventScroll: true });
+		return;
 	}
+	// 알림으로 찾아온 글을 드러낸 성공이면 라우터가 그 글까지 스크롤했다. 화면 밖 제목이 초점을 받으면
+	// 다음 Tab 에 화면이 맨 위로 뛰어 그 글이 사라지므로 그 글이 초점을 받는다
+	const entryId = targetId.value;
+	if (entryId !== null) {
+		entryHoldingFocusId.value = entryId;
+		await nextTick();
+		// tabindex 를 그리는 동안 사용자가 초점을 옮겼거나 화면을 떠났으면 그대로 둔다
+		if (document.activeElement !== guestbookRegion.value) {
+			entryHoldingFocusId.value = null;
+			return;
+		}
+		document.getElementById(`guestbook-${entryId}`)?.focus({ preventScroll: true });
+		if (document.activeElement !== guestbookRegion.value) {
+			return;
+		}
+		// 그 글을 찾지 못했으면 제목으로 보낸다
+		entryHoldingFocusId.value = null;
+	}
+	guestbookTitle.value?.focus({ preventScroll: true });
 }, { flush: 'post' });
 
 /**
@@ -779,6 +804,8 @@ function resetForms() {
 						:key="entry.id"
 						class="comment guestbook-entry"
 						:class="{ 'guestbook-entry--target': entry.id === targetId }"
+						:tabindex="entry.id === entryHoldingFocusId && entry.id === targetId ? -1 : undefined"
+						@blur="releaseEntryFocus"
 					>
 						<div class="comment__main">
 							<span
