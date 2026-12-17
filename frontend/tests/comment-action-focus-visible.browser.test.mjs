@@ -9,7 +9,9 @@ import { chromium } from 'playwright';
 // '지우기'(--danger)는 처음부터 그 색이라 초점이 와도 아무것도 바뀌지 않았고, '취소'·'수정'도 색 차이만 약하게 났다.
 // 키보드 초점(:focus-visible)에는 배경과 3:1 이상 대비인 테두리가 잘리지 않고 보여야 하고,
 // 마우스로 누를 때와 hover·active 모양은 그대로여야 한다.
-let server, browser, page, errors, writes, session;
+// 테두리 색은 --accent-strong 이다. --accent 는 방명록 대상 글 강조(--accent-soft) 위에서 라이트 2.99:1 로 3:1 에 못 미쳤다.
+// '댓글 더 보기'(.comments__more)도 초점이 테두리 색 변화(2.47:1)뿐이라 같은 테두리를 더한다.
+let server, browser, page, errors, writes, session, commentsHasNext;
 const ok = (route, data = null) => route.fulfill({ json: { success: true, data } });
 const member = { id: 7, nickname: '테스터', role: 'ROLE_USER' };
 const admin = { id: 1, nickname: '운영자', role: 'ROLE_ADMIN' };
@@ -112,7 +114,11 @@ const cssColor = name => page.evaluate(token => {
 	return color;
 }, name);
 
-function assertRings(t, label, rings) {
+// 토큰 색을 #rrggbb 로. 테두리 색이 정해진 토큰인지 맞춰 볼 때 쓴다
+const tokenHex = async name => `#${(await cssColor(name)).match(/\d+/g).slice(0, 3)
+	.map(value => Number(value).toString(16).padStart(2, '0')).join('')}`;
+
+function assertRings(t, label, rings, ringHex) {
 	t.diagnostic(`${label} ${JSON.stringify(rings)}`);
 	for (const [name, measured] of Object.entries(rings)) {
 		const state = { focused: measured.focused, focusVisible: measured.focusVisible };
@@ -120,6 +126,7 @@ function assertRings(t, label, rings) {
 		assert.equal(measured.visible, true, `${label} '${name}' 초점 테두리: ${measured.outline}`);
 		assert.ok(measured.contrast >= 3, `${label} '${name}' 테두리 대비 ${measured.contrast}:1 (배경 ${measured.background})`);
 		assert.equal(measured.clippedBy, null, `${label} '${name}' 테두리가 ${measured.clippedBy}에 잘린다`);
+		assert.ok(measured.outline.includes(ringHex), `${label} '${name}' 테두리 색은 --accent-strong(${ringHex})이어야 한다: ${measured.outline}`);
 	}
 }
 
@@ -146,13 +153,14 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.close(); });
 beforeEach(async () => {
-	errors = []; writes = []; session = member;
+	errors = []; writes = []; session = member; commentsHasNext = false;
 	page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 	page.setDefaultTimeout(8000);
 	page.on('pageerror', error => errors.push(error.message));
 	await page.route('**/api/v1/**', async route => {
 		const request = route.request();
-		const path = new URL(request.url()).pathname;
+		const url = new URL(request.url());
+		const path = url.pathname;
 		if (request.method() !== 'GET') {
 			// 글 화면이 마우스 활동 뒤 스스로 보내는 활동 시간·읽은 위치는 이 시험이 보는 쓰기가 아니다
 			if (!/^\/api\/v1\/(blog\/posts\/\d+\/active-time|auth\/me\/reading-positions\/\d+)$/.test(path)) {
@@ -173,7 +181,11 @@ beforeEach(async () => {
 			return ok(route, 0);
 		}
 		if (path === '/api/v1/blog/posts/1/comments') {
-			return ok(route, { total: 2, hasNext: false, items: [
+			// '댓글 더 보기' 경우: 다음 쪽은 503 으로 답해 자동으로 더 받지 않고 단추가 그 자리에 남게 한다
+			if (url.searchParams.has('cursor')) {
+				return route.fulfill({ status: 503, json: { success: false, code: 'TEST_UNAVAILABLE', message: '다음 댓글 시험 오류' } });
+			}
+			return ok(route, { total: commentsHasNext ? 3 : 2, hasNext: commentsHasNext, nextCursor: commentsHasNext ? 'c2' : null, items: [
 				comment(41, { likeCount: 1, likedByMe: true }),
 				comment(42, { nickname: member.nickname, content: '내가 쓴 댓글', mine: true }),
 			] });
@@ -215,7 +227,7 @@ for (const theme of THEMES) {
 		await page.keyboard.press('Shift+Tab');
 		await page.keyboard.press('Shift+Tab');
 		rings['수정'] = await ring(edit);
-		assertRings(t, `${theme} 공개 댓글`, rings);
+		assertRings(t, `${theme} 공개 댓글`, rings, await tokenHex('--accent-strong'));
 	});
 
 	test(`${theme}: 방명록 운영자 답글의 '수정'·'삭제'와 확인 줄 '지우기'·'취소'에도 같은 초점 테두리가 보인다`, async t => {
@@ -241,7 +253,67 @@ for (const theme of THEMES) {
 		rings['지우기'] = await ring(confirm);
 		await page.keyboard.press('Tab');
 		rings['취소'] = await ring(cancel);
-		assertRings(t, `${theme} 방명록 답글`, rings);
+		assertRings(t, `${theme} 방명록 답글`, rings, await tokenHex('--accent-strong'));
+	});
+
+	test(`${theme}: 방명록 대상 글(?entry=) 강조 배경 위의 '신고'와 운영자 답글 단추에도 3:1 이상 테두리가 보인다`, async t => {
+		session = admin;
+		await visit('guestbook?entry=11', theme);
+		const target = page.locator('#guestbook-11.guestbook-entry--target');
+		await target.getByText('와 주셔서 고마워요', { exact: true }).waitFor();
+		const report = target.getByRole('button', { name: /신고/ }).first();
+		const reply = target.locator('.guestbook-reply');
+		const buttons = {
+			신고: report,
+			'답글 수정': reply.getByRole('button', { name: '수정', exact: true }),
+			'답글 삭제': reply.getByRole('button', { name: '삭제', exact: true }),
+		};
+		// 프로그램 초점 뒤 Shift+Tab·Tab 으로 다시 와서 키보드 초점을 만든다
+		const rings = {};
+		for (const [name, locator] of Object.entries(buttons)) {
+			await locator.focus();
+			await page.keyboard.press('Shift+Tab');
+			await page.keyboard.press('Tab');
+			rings[name] = await ring(locator);
+		}
+		assert.equal(rings['신고'].background, await tokenHex('--accent-soft'), '대상 글 강조 배경 위에서 재야 한다');
+		assertRings(t, `${theme} 방명록 대상 글`, rings, await tokenHex('--accent-strong'));
+	});
+
+	test(`${theme}: '댓글 더 보기'에 키보드로 가면 3:1 이상 테두리가 보이고, hover·마우스 누름 모양은 그대로다`, async t => {
+		commentsHasNext = true;
+		await openMyComment(theme);
+		const more = page.locator('.comments__more');
+		// 자동으로 다음 쪽을 받으려다 503 이 되면 단추가 '댓글 다시 시도'로 남는다. 그 뒤에는 자동으로 받지 않는다
+		await page.locator('.comments__sentinel').scrollIntoViewIfNeeded();
+		await more.getByText('댓글 다시 시도', { exact: true }).waitFor();
+		await more.focus();
+		await page.keyboard.press('Shift+Tab');
+		await page.keyboard.press('Tab');
+		assertRings(t, `${theme} 댓글 더 보기`, { '댓글 더 보기': await ring(more) }, await tokenHex('--accent-strong'));
+
+		const appearance = locator => locator.evaluate(el => {
+			const style = getComputedStyle(el);
+			return { focusVisible: el.matches(':focus-visible'), outlineStyle: style.outlineStyle, border: style.borderTopColor,
+				color: style.color };
+		});
+		await page.mouse.move(0, 0);
+		await page.evaluate(() => document.activeElement?.blur());
+		const resting = await appearance(more);
+		const box = await more.boundingBox();
+		await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		const hovered = await appearance(more);
+		// 단추 위에서 누른 채 밖에서 떼면 click 없이 마우스 초점만 남는다
+		await page.mouse.down();
+		const pressed = await appearance(more);
+		await page.mouse.move(0, 0);
+		await page.mouse.up();
+		const [line, accent, muted, accentDark] = await Promise.all(['--line', '--accent', '--text-muted', '--accent-dark'].map(cssColor));
+		assert.deepEqual({ resting, hovered, pressed }, {
+			resting: { focusVisible: false, outlineStyle: 'none', border: line, color: muted },
+			hovered: { focusVisible: false, outlineStyle: 'none', border: accent, color: accentDark },
+			pressed: { focusVisible: false, outlineStyle: 'none', border: accent, color: accentDark },
+		});
 	});
 }
 
@@ -258,7 +330,7 @@ test('공개 댓글 고치기 폼의 \'취소\'·\'저장\'에도 키보드로 �
 	const rings = { 취소: await ring(cancel) };
 	await page.keyboard.press('Tab');
 	rings['저장'] = await ring(save);
-	assertRings(t, 'light 고치기 폼', rings);
+	assertRings(t, 'light 고치기 폼', rings, await tokenHex('--accent-strong'));
 });
 
 test('마우스로 누를 때(초점은 가도 :focus-visible 아님)와 hover·active 모양은 그대로다', async () => {

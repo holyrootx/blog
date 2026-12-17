@@ -1262,10 +1262,11 @@
 }
 
 /* 키보드 초점을 글자색만으로 보이면 처음부터 --accent-dark 인 '지우기'(--danger)는 아무것도 바뀌지 않는다.
-	 색은 전처럼 바꾸고 .post-table:focus-visible 처럼 테두리를 더한다 */
+	 색은 전처럼 바꾸고 .post-table:focus-visible 처럼 테두리를 더한다.
+	 테두리는 --accent-strong 이다. --accent 는 방명록 대상 글 강조(--accent-soft) 위에서 라이트 2.99:1 이었다 */
 .comment__action:focus-visible {
 	color: var(--accent-dark);
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--accent-strong);
 	outline-offset: 2px;
 }
 
@@ -1368,11 +1369,18 @@
 	cursor: pointer;
 }
 
-.comments__more:hover,
-.comments__more:focus-visible {
+.comments__more:hover {
 	border-color: var(--accent);
 	color: var(--accent-dark);
 	outline: none;
+}
+
+/* 키보드 초점은 테두리 색 변화(쉼과 2.47:1)만으로는 약하다. .comment__action:focus-visible 과 같은 테두리를 더한다 */
+.comments__more:focus-visible {
+	border-color: var(--accent);
+	color: var(--accent-dark);
+	outline: 2px solid var(--accent-strong);
+	outline-offset: 2px;
 }
 
 @include bp.upto(xl) {
