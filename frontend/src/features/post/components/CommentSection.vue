@@ -562,11 +562,13 @@ defineExpose({ focusCommentInput });
 					</div>
 
 					<p v-if="replyErrors.get(comment.id)" class="comment-reaction__error" role="alert">{{ replyErrors.get(comment.id) }}</p>
+					<!-- 받는 동안에도 누른 단추의 초점을 지키려고 disabled 대신 aria-disabled 를 쓴다.
+							 그사이 다시 누른 것은 loadReplies 가 막는다 -->
 					<button
 						v-if="comment.replyHasNext"
 						class="comment__more"
 						type="button"
-						:disabled="replyLoadingIds.has(comment.id)"
+						:aria-disabled="replyLoadingIds.has(comment.id)"
 						@click="loadReplies(comment)"
 					>{{ replyLoadingIds.has(comment.id) ? '답글 불러오는 중…' : replyErrors.has(comment.id) ? '답글 다시 시도' : '답글 더 보기' }}</button>
 					<!-- 로그인하지 않았으면 답글 칸 대신 로그인으로 보낸다. 맨 위 댓글 칸과 같은 이유다.
