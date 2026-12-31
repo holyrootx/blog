@@ -44,9 +44,10 @@ public interface CommentRepository extends JpaRepository<Comment, Long>, Comment
 
 	/** 댓글 삭제 또는 원글 영구 삭제 중 먼저 도래한 기한으로 원문을 파기한다. */
 	@Query("select c.id from Comment c where c.contentPurgedAt is null"
-			+ " and ((c.deleted = true and c.deletedAt < :cutoff)"
-			+ " or c.post.id in (select p.id from Post p where p.contentPurgedAt < :cutoff))")
-	List<Long> findExpiredDeletedIds(@Param("cutoff") LocalDateTime cutoff);
+			+ " and ((c.deleted = true and timestampadd(month, :months, c.deletedAt) < :now)"
+			+ " or c.post.id in (select p.id from Post p"
+			+ " where timestampadd(month, :months, p.contentPurgedAt) < :now))")
+	List<Long> findExpiredDeletedIds(@Param("months") long months, @Param("now") LocalDateTime now);
 
 	/**
 	 * 지운 원문을 비운다.
@@ -58,11 +59,12 @@ public interface CommentRepository extends JpaRepository<Comment, Long>, Comment
 	@Modifying(clearAutomatically = true, flushAutomatically = true)
 	@Query("update Comment c set c.content = '', c.contentPurgedAt = :now, c.deleted = true"
 			+ " where c.id in :ids and c.contentPurgedAt is null"
-			+ " and ((c.deleted = true and c.deletedAt < :cutoff)"
-			+ " or c.post.id in (select p.id from Post p where p.contentPurgedAt < :cutoff))")
+			+ " and ((c.deleted = true and timestampadd(month, :months, c.deletedAt) < :now)"
+			+ " or c.post.id in (select p.id from Post p"
+			+ " where timestampadd(month, :months, p.contentPurgedAt) < :now))")
 	int purgeContent(
 			@Param("ids") Collection<Long> ids,
-			@Param("cutoff") LocalDateTime cutoff,
+			@Param("months") long months,
 			@Param("now") LocalDateTime now
 	);
 

@@ -38,14 +38,14 @@ public class GuestbookRetention {
 
 	@Transactional
 	public int purgeExpired(LocalDateTime now) {
-		LocalDateTime cutoff = now.minus(CommentRetention.RETENTION);
-		List<Long> candidates = entryRepository.findExpiredDeletedIds(cutoff);
+		long months = CommentRetention.RETENTION.toTotalMonths();
+		List<Long> candidates = entryRepository.findExpiredDeletedIds(months, now);
 
 		if (candidates.isEmpty()) {
 			return 0;
 		}
 
-		entryRepository.purgeContent(candidates, cutoff, now);
+		entryRepository.purgeContent(candidates, months, now);
 		List<Long> purgedIds = entryRepository.findPurgedIn(candidates);
 
 		if (!purgedIds.isEmpty()) {
