@@ -62,8 +62,8 @@ public interface GuestbookEntryRepository extends JpaRepository<GuestbookEntry, 
 	 * 운영자가 가리기만 한 글은 지운 시각이 없어서 기한이 없다.
 	 */
 	@Query("select e.id from GuestbookEntry e where e.contentPurgedAt is null"
-			+ " and e.deleted = true and e.deletedAt < :cutoff")
-	List<Long> findExpiredDeletedIds(@Param("cutoff") LocalDateTime cutoff);
+			+ " and e.deleted = true and timestampadd(month, :months, e.deletedAt) < :now")
+	List<Long> findExpiredDeletedIds(@Param("months") long months, @Param("now") LocalDateTime now);
 
 	/**
 	 * 지운 원문과 답글을 비운다.
@@ -75,10 +75,10 @@ public interface GuestbookEntryRepository extends JpaRepository<GuestbookEntry, 
 	@Query("update GuestbookEntry e set e.content = '', e.replyContent = null, e.replyMember = null,"
 			+ " e.repliedAt = null, e.contentPurgedAt = :now"
 			+ " where e.id in :ids and e.contentPurgedAt is null"
-			+ " and e.deleted = true and e.deletedAt < :cutoff")
+			+ " and e.deleted = true and timestampadd(month, :months, e.deletedAt) < :now")
 	int purgeContent(
 			@Param("ids") Collection<Long> ids,
-			@Param("cutoff") LocalDateTime cutoff,
+			@Param("months") long months,
 			@Param("now") LocalDateTime now
 	);
 

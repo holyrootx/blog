@@ -139,6 +139,32 @@ for (const { name, lists, groups } of [
 	});
 }
 
+// 할 일도 글머리와 같은 "-" 목록이라 공개 화면에서는 빈 줄로만 둘이 나뉜다
+const dashItem = item => `${item.checked === null ? '' : `[${item.checked ? 'x' : ' '}] `}${item.inline[0].text}`;
+
+for (const { name, lists, groups } of [
+	{ name: '빈 줄로 나뉜 할 일·할 일', lists: '- [ ] 장보기\n\n- [ ] 청소', groups: [['[ ] 장보기'], ['[ ] 청소']] },
+	{ name: '빈 줄로 나뉜 완료·미완료 할 일', lists: '- [x] 끝난 일\n\n- [ ] 남은 일', groups: [['[x] 끝난 일'], ['[ ] 남은 일']] },
+	{ name: '빈 줄로 나뉜 글머리·할 일', lists: '- 준비물\n\n- [ ] 장보기', groups: [['준비물'], ['[ ] 장보기']] },
+	{ name: '빈 줄로 나뉜 할 일·글머리', lists: '- [ ] 장보기\n\n- 준비물', groups: [['[ ] 장보기'], ['준비물']] },
+	{ name: '하위 할 일 뒤 빈 줄로 나뉜 할 일', lists: '- [ ] 장보기\n  - [ ] 우유\n\n- [ ] 청소', groups: [['[ ] 장보기'], ['[ ] 청소']] },
+	{ name: '이어진 할 일', lists: '- [x] 장보기\n- [ ] 청소', groups: [['[x] 장보기', '[ ] 청소']] },
+]) {
+	test(`${name} 목록은 뒤 문단을 수정하고 다시 열어도 항목 묶음을 유지한다`, () => {
+		const blocks = toEditorBlocks(`${lists}\n\n안내 초안`);
+		const paragraph = blocks.at(-1);
+		assert.equal(paragraph.type, 'paragraph');
+		paragraph.text = '안내 확정';
+
+		const saved = toMarkdown(blocks);
+		assert.equal(saved, `${lists}\n\n안내 확정`);
+		assert.equal(toMarkdown(toEditorBlocks(saved)), saved);
+		const publicLists = toPostBody(saved).filter(block => block.type === 'list');
+		assert.ok(publicLists.every(list => !list.ordered));
+		assert.deepEqual(publicLists.map(list => list.items.map(dashItem)), groups);
+	});
+}
+
 test('[] · [ ] · [x] 를 치면 할 일이 된다. 글머리 목록 안에서 쳐도 된다', () => {
 	const cases = [
 		[{ type: 'paragraph', text: '[] 장보기' }, 'todo', false, '장보기'],

@@ -132,7 +132,8 @@ function submit() {
 			<button
 				class="ui-button ui-button--accent"
 				type="button"
-				:disabled="!canSubmit"
+				:disabled="reason === ''"
+				:aria-disabled="pending"
 				@click="submit"
 			>{{ pending ? '보내는 중…' : '신고' }}</button>
 			<button class="ui-button" type="button" :disabled="pending" @click="emit('close')">
@@ -141,3 +142,17 @@ function submit() {
 		</template>
 	</BaseModal>
 </template>
+
+<style scoped>
+/* 신고 단추는 보내는 동안에도 대화상자 안에서 초점을 지키려고 aria-disabled 를 쓴다(누름은 submit 이 막는다).
+	 모습은 disabled 와 같게 둔다: .ui-button:disabled 의 흐림·커서, disabled 에도 걸리는 .ui-button:hover 의 테두리 */
+.ui-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+.ui-button--accent[aria-disabled='true']:hover {
+	border-color: var(--accent);
+	background: var(--accent-strong);
+}
+</style>

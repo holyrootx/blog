@@ -27,6 +27,8 @@ import me.jsjlog.blog.post.repository.PostRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -42,8 +44,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 글쓴이가 지운 원문은 지운 시각부터, 변경 기록은 기록된 시각부터 6개월이 지나면 파기한다.
  *
  * 다른 테스트의 기록과 섞이면 "남은 기록 수" 를 셀 수 없어서 따로 만든 DB 를 쓴다.
- * 시각이 걸린 판정은 기준 시각을 넘겨 확인한다. 날짜 계산이 달 끝에서 흔들리지 않게
- * 기준을 15일로 잡는다.
+ * 정리 시각을 직접 넘겨 일반 날짜와 월말을 각각 검증한다.
  */
 @SpringBootTest
 @Transactional
@@ -94,6 +95,58 @@ class CommentRetentionTest {
 		em.flush();
 		em.clear();
 		return comments.findById(comment.getId()).orElseThrow();
+	}
+
+	@Test
+	void laterEditCanExpireBeforeTheReportAtMonthEnd() {
+		LocalDateTime reportedAt = LocalDateTime.of(2026, 12, 30, 18, 0);
+		LocalDateTime firstDeadline = LocalDateTime.of(2027, 6, 30, 0, 0);
+		assertThat(CommentRetention.historyMayHaveExpiredSince(reportedAt, firstDeadline)).isFalse();
+		assertThat(CommentRetention.historyMayHaveExpiredSince(reportedAt, firstDeadline.plusSeconds(1))).isTrue();
+		assertThat(CommentRetention.historyMayHaveExpiredSince(DELETED_AT, EXPIRES_AT)).isFalse();
+		assertThat(CommentRetention.historyMayHaveExpiredSince(DELETED_AT, EXPIRES_AT.plusSeconds(1))).isTrue();
+	}
+
+	@ParameterizedTest
+	@CsvSource({
+			"2026-12-31T10:15, 2027-06-30T10:15",
+			"2027-08-31T10:15, 2028-02-29T10:15",
+			"2026-08-31T10:15, 2027-02-28T10:15",
+			"2028-02-29T10:15, 2028-08-29T10:15"
+	})
+	void monthEndKeepsTheOriginalTimeUntilTheDeadlinePasses(LocalDateTime deletedAt, LocalDateTime deadline) {
+		Comment comment = deletedAt("월말 댓글", deletedAt);
+		Comment later = deletedAt("아직 보관할 댓글", deletedAt.plusSeconds(1));
+
+		assertThat(retention.purgeExpired(deadline.minusSeconds(1)).purgedComments()).isZero();
+		assertThat(retention.purgeExpired(deadline).purgedComments()).isZero();
+		assertThat(retention.purgeExpired(deadline.plusSeconds(1)).purgedComments()).isEqualTo(1);
+		assertThat(reload(comment).isContentPurged()).isTrue();
+		assertThat(reload(later).isContentPurged()).isFalse();
+	}
+
+	@Test
+	void monthEndPostPurgeAndIndependentHistoryUseTheirOwnDeadlines() {
+		LocalDateTime start = LocalDateTime.of(2026, 12, 31, 10, 15);
+		LocalDateTime deadline = LocalDateTime.of(2027, 6, 30, 10, 15);
+		Comment comment = comments.save(new Comment(post, null, writer, "원글을 지운 댓글"));
+		post.delete(start.minusDays(31));
+		post.purgeContent(start);
+		ContentHistory history = histories.save(new ContentHistory(ContentHistory.Target.POST, post.getId(),
+				post.getId(), ContentHistory.Action.UPDATE, "이전", "이후"));
+		em.flush();
+		em.createQuery("update ContentHistory h set h.createdAt = :at where h.id = :id")
+				.setParameter("at", start).setParameter("id", history.getId()).executeUpdate();
+		em.clear();
+
+		CommentRetention.Result atDeadline = retention.purgeExpired(deadline);
+		assertThat(atDeadline.purgedComments()).isZero();
+		assertThat(atDeadline.deletedHistories()).isZero();
+		CommentRetention.Result afterDeadline = retention.purgeExpired(deadline.plusSeconds(1));
+		assertThat(afterDeadline.purgedComments()).isEqualTo(1);
+		assertThat(afterDeadline.deletedHistories()).isEqualTo(1);
+		assertThat(reload(comment).isContentPurged()).isTrue();
+		assertThat(histories.count()).isZero();
 	}
 
 	@Test

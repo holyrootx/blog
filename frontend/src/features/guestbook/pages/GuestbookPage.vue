@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 
 import CommentActions from '../../post/components/CommentActions.vue';
@@ -128,9 +128,99 @@ async function load(entryId = null) {
 	}
 }
 
-function retryLoad() {
-	return load(toId(route.query.entry));
+// '다시 시도'는 누르면 load 가 오류를 비우는 즉시 그 줄과 함께 사라져 초점이 문서로 떨어진다(첫 조회 실패와 다른 쪽 실패 둘 다).
+// 댓글 목록과 같은 규칙으로, 누른 단추가 초점을 잃었을 때만 받는 동안 방명록 영역이 초점을 맡고
+// 다시 실패하면 새 '다시 시도'로, 성공하면 방명록 제목으로(알림으로 찾아온 글을 드러냈으면 그 글로) 넘긴다.
+// 그사이 사용자가 옮긴 초점에는 손대지 않는다. 목록만 감싼 요소가 없어 이미 aria-busy 를 단 main 이 맡는다.
+// 단위 시험은 이 스크립트를 nextTick·document 없이 돌리고 load 도 부르므로 둘은 '다시 시도'를 누른 뒤에만 쓴다
+const guestbookRegion = ref(null);
+const guestbookTitle = ref(null);
+const listRetryButton = ref(null);
+const isRegionHoldingFocus = ref(false);
+// 초점을 넘겨받은 대상 글. 모든 글이 마우스 클릭에도 초점을 받지 않도록 넘겨받은 동안 그 글에만 tabindex 를 준다.
+// 다음 조회가 대상(targetId)을 비우면 blur 없이 사라진 경우에도 tabindex 가 남지 않는다
+const entryHoldingFocusId = ref(null);
+let isRetryFocusPending = false;
+
+// 템플릿의 분기와 같은 순서로 판단한다
+const listState = computed(() => {
+	if (loading.value) {
+		return 'loading';
+	}
+	return loadError.value ? 'error' : 'ready';
+});
+
+function isFocusLost() {
+	return document.activeElement === null || document.activeElement === document.body;
 }
+
+async function retryLoad(event) {
+	isRetryFocusPending = document.activeElement === event.currentTarget;
+	void load(toId(route.query.entry));
+	await nextTick();
+	// 다시 받기로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (listState.value !== 'loading') {
+		isRetryFocusPending = false;
+	}
+}
+
+function releaseRegionFocus() {
+	isRegionHoldingFocus.value = false;
+}
+
+function releaseEntryFocus() {
+	entryHoldingFocusId.value = null;
+}
+
+watch(listState, async (next) => {
+	if (!isRetryFocusPending) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLost()) {
+			isRetryFocusPending = false;
+			return;
+		}
+		isRegionHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLost()) {
+			guestbookRegion.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 화면을 떠났으면 임시 초점 자리를 남기지 않는다
+		if (!guestbookRegion.value || document.activeElement !== guestbookRegion.value) {
+			isRegionHoldingFocus.value = false;
+			isRetryFocusPending = false;
+		}
+		return;
+	}
+	isRetryFocusPending = false;
+	if (!guestbookRegion.value || document.activeElement !== guestbookRegion.value) {
+		return;
+	}
+	if (next === 'error') {
+		listRetryButton.value?.focus({ preventScroll: true });
+		return;
+	}
+	// 알림으로 찾아온 글을 드러낸 성공이면 라우터가 그 글까지 스크롤했다. 화면 밖 제목이 초점을 받으면
+	// 다음 Tab 에 화면이 맨 위로 뛰어 그 글이 사라지므로 그 글이 초점을 받는다
+	const entryId = targetId.value;
+	if (entryId !== null) {
+		entryHoldingFocusId.value = entryId;
+		await nextTick();
+		// tabindex 를 그리는 동안 사용자가 초점을 옮겼거나 화면을 떠났으면 그대로 둔다
+		if (document.activeElement !== guestbookRegion.value) {
+			entryHoldingFocusId.value = null;
+			return;
+		}
+		document.getElementById(`guestbook-${entryId}`)?.focus({ preventScroll: true });
+		if (document.activeElement !== guestbookRegion.value) {
+			return;
+		}
+		// 그 글을 찾지 못했으면 제목으로 보낸다
+		entryHoldingFocusId.value = null;
+	}
+	guestbookTitle.value?.focus({ preventScroll: true });
+}, { flush: 'post' });
 
 /**
  * 알림으로 찾아온 글을 보인다. 오래된 글은 뒤쪽에 있어서 몇 쪽인지는 서버가 골라 준다.
@@ -319,6 +409,29 @@ function cancelEdit() {
 	editingId.value = null;
 }
 
+const editForm = ref(null);
+
+// 내 글의 '수정'을 누르면 그 단추가 수정 폼으로 바뀌며 사라져 초점이 문서로 떨어진다(공개 댓글 수정 폼과 같다).
+// 열린 폼의 입력란으로 옮긴다
+function openEdit(entry) {
+	startEdit(entry);
+	focusOpenedForm(editForm, () => editingId.value === entry.id);
+}
+
+// v-for 안의 ref는 배열이지만 열린 폼은 하나다. 그려지기 전에 다른 대상을 열었거나 닫았으면 손대지 않는다
+function focusOpenedForm(formRef, isStillOpen) {
+	if (!isStillOpen()) {
+		return;
+	}
+	nextTick(() => {
+		if (!isStillOpen()) {
+			return;
+		}
+		const form = Array.isArray(formRef.value) ? formRef.value[0] : formRef.value;
+		form?.focus();
+	});
+}
+
 async function saveEdit(entry) {
 	const content = editDraft.value.trim();
 	if (!content || editPending.value) {
@@ -466,6 +579,15 @@ function cancelReply() {
 	replyTargetId.value = null;
 }
 
+const replyEditForm = ref(null);
+
+// 운영자 답글의 '수정'도 같은 이유로 입력란으로 옮긴다. 새 답글을 여는 '답글'은 그 단추가 남아
+// 초점을 잃지 않으므로 openReply 를 그대로 쓴다
+function openReplyEdit(entry) {
+	openReply(entry);
+	focusOpenedForm(replyEditForm, () => replyTargetId.value === entry.id);
+}
+
 async function saveReply(entry) {
 	const content = replyDraft.value.trim();
 	if (!content || replyPending.value) {
@@ -505,6 +627,7 @@ async function saveReply(entry) {
 	}
 }
 
+// '지우기'는 보내는 동안에도 초점을 지키려고 disabled 대신 aria-disabled 를 쓴다. 그사이 누른 것은 이 가드가 막는다
 async function confirmDeleteReply(entry) {
 	if (replyMutationPending.value) {
 		return;
@@ -529,6 +652,41 @@ async function confirmDeleteReply(entry) {
 			deletingReply.value = false;
 		}
 	}
+}
+
+const replyDeleteButtons = ref([]);
+const replyDeleteCancelButtons = ref([]);
+
+// 답글 '삭제'로 확인 줄을 열거나 '취소'로 닫으면 누른 단추가 v-if 로 사라져 초점이 문서로 떨어진다(공개 댓글 확인 줄과 같다).
+// 누른 단추에 초점이 있었고 바뀐 뒤에도 초점을 잃은 채일 때만 같은 줄의 새 단추로 옮긴다.
+// 열 때는 '지우기'가 아닌 '취소'로 보내, Enter 를 한 번 더 눌러도 지워지지 않게 한다
+async function askDeleteReply(entry, event) {
+	const row = event.currentTarget.parentElement;
+	const hadFocus = document.activeElement === event.currentTarget;
+	deletingReplyId.value = entry.id;
+	await nextTick();
+	if (hadFocus && deletingReplyId.value === entry.id) {
+		focusLostWithinRow(row, replyDeleteCancelButtons.value);
+	}
+}
+
+async function cancelDeleteReply(entry, event) {
+	const row = event.currentTarget.parentElement;
+	const hadFocus = document.activeElement === event.currentTarget;
+	deletingReplyId.value = null;
+	await nextTick();
+	if (hadFocus && deletingReplyId.value !== entry.id) {
+		focusLostWithinRow(row, replyDeleteButtons.value);
+	}
+}
+
+// v-for 안의 ref 는 모든 글의 단추를 담으므로, 열고 닫아도 그대로 남는 그 글의 단추 줄 안에서 고른다
+function focusLostWithinRow(row, buttons) {
+	const active = document.activeElement;
+	if (active !== null && active !== document.body) {
+		return;
+	}
+	buttons.find(button => row.contains(button))?.focus();
 }
 
 function canReply(entry) {
@@ -562,10 +720,16 @@ function resetForms() {
 </script>
 
 <template>
-	<main class="public-shell__main guestbook" :aria-busy="loading">
+	<main
+		ref="guestbookRegion"
+		class="public-shell__main guestbook"
+		:aria-busy="loading"
+		:tabindex="isRegionHoldingFocus ? -1 : undefined"
+		@blur="releaseRegionFocus"
+	>
 		<div class="guestbook__inner">
 			<header class="guestbook__head">
-				<h1 class="guestbook__title">방명록</h1>
+				<h1 ref="guestbookTitle" class="guestbook__title" tabindex="-1">방명록</h1>
 				<span v-if="!loaded" class="ui-skeleton guestbook__count-skeleton" aria-hidden="true"></span>
 				<p v-else class="guestbook__count">{{ totalElements }}개</p>
 				<p class="guestbook__note">로그인한 회원만 남길 수 있고, 비밀글은 쓴 사람과 운영자만 봅니다.</p>
@@ -608,7 +772,7 @@ function resetForms() {
 
 			<div v-if="!loaded && loadError" class="comments__feedback guestbook__feedback">
 				<p class="comment-reaction__error" role="alert">{{ loadError }}</p>
-				<button type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
+				<button ref="listRetryButton" type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
 			</div>
 
 			<div v-else-if="!loaded || (loading && entries.length === 0)" class="guestbook__skeleton" aria-hidden="true">
@@ -623,9 +787,10 @@ function resetForms() {
 			</div>
 
 			<template v-else>
+				<!-- 위의 첫 조회 실패 줄과 함께 그려지지 않으므로 같은 ref 를 쓴다 -->
 				<div v-if="loadError" class="comments__feedback guestbook__feedback">
 					<p class="comment-reaction__error" role="alert">{{ loadError }}</p>
-					<button type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
+					<button ref="listRetryButton" type="button" class="ui-button" :disabled="loading" @click="retryLoad">다시 시도</button>
 				</div>
 
 				<p v-if="entries.length === 0 && totalElements === 0 && !loadError" class="guestbook__empty">
@@ -639,6 +804,8 @@ function resetForms() {
 						:key="entry.id"
 						class="comment guestbook-entry"
 						:class="{ 'guestbook-entry--target': entry.id === targetId }"
+						:tabindex="entry.id === entryHoldingFocusId && entry.id === targetId ? -1 : undefined"
+						@blur="releaseEntryFocus"
 					>
 						<div class="comment__main">
 							<span
@@ -666,6 +833,7 @@ function resetForms() {
 								</p>
 								<CommentEditForm
 									v-else-if="editingId === entry.id"
+									ref="editForm"
 									v-model="editDraft"
 									:max-length="maxLength"
 									:rows="3"
@@ -696,7 +864,7 @@ function resetForms() {
 									:delete-pending="deletePending"
 									@reply="openReply(entry)"
 									@report="openReport(entry)"
-									@edit="startEdit(entry)"
+									@edit="openEdit(entry)"
 									@ask-delete="askDelete(entry)"
 									@confirm-delete="confirmDelete(entry)"
 									@cancel-delete="cancelDelete"
@@ -717,6 +885,7 @@ function resetForms() {
 									</div>
 									<CommentEditForm
 										v-if="replyTargetId === entry.id"
+										ref="replyEditForm"
 										v-model="replyDraft"
 										:max-length="maxLength"
 										:rows="2"
@@ -734,14 +903,24 @@ function resetForms() {
 											<button
 												class="comment__action comment__action--danger"
 												type="button"
-												:disabled="replyMutationPending"
+												:aria-disabled="replyMutationPending"
 												@click="confirmDeleteReply(entry)"
 											>{{ deletingReply ? '지우는 중…' : '지우기' }}</button>
-											<button class="comment__action" type="button" @click="deletingReplyId = null">취소</button>
+											<button
+												ref="replyDeleteCancelButtons"
+												class="comment__action"
+												type="button"
+												@click="cancelDeleteReply(entry, $event)"
+											>취소</button>
 										</template>
 										<template v-else>
-											<button class="comment__action" type="button" @click="openReply(entry)">수정</button>
-											<button class="comment__action" type="button" @click="deletingReplyId = entry.id">삭제</button>
+											<button class="comment__action" type="button" @click="openReplyEdit(entry)">수정</button>
+											<button
+												ref="replyDeleteButtons"
+												class="comment__action"
+												type="button"
+												@click="askDeleteReply(entry, $event)"
+											>삭제</button>
 										</template>
 									</div>
 								</div>
@@ -769,7 +948,8 @@ function resetForms() {
 										<button
 											class="ui-button ui-button--accent"
 											type="submit"
-											:disabled="replyPending || replyDraft.trim() === ''"
+											:disabled="replyDraft.trim() === ''"
+											:aria-disabled="replyPending"
 										>{{ replyPending ? '등록 중' : '답글 등록' }}</button>
 									</div>
 								</div>
@@ -813,3 +993,29 @@ function resetForms() {
 		/>
 	</main>
 </template>
+
+<style scoped>
+/* 운영자 새 답글의 '답글 등록'은 보내는 동안에도 초점을 지키려고 aria-disabled 를 쓴다(누름은 saveReply 가 막는다).
+	 모습은 disabled 와 같게 둔다: .ui-button:disabled 의 흐림·커서, disabled 에도 걸리는 .ui-button:hover 의 테두리 */
+.reply-form .ui-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+.reply-form .ui-button--accent[aria-disabled='true']:hover {
+	border-color: var(--accent);
+	background: var(--accent-strong);
+}
+
+/* 운영자 답글의 '지우기'도 같은 이유로 aria-disabled 를 쓴다(누름은 confirmDeleteReply 가 막는다).
+	 모습은 disabled 와 같게 둔다: _post.scss 의 .comment__action:disabled 굵기 */
+.guestbook-reply .comment__action[aria-disabled='true'] {
+	font-weight: 600;
+}
+
+/* 목록을 다시 받은 뒤 초점을 이어받는 제목. 공개 홈 제목과 같은 테두리로 자리를 보인다 */
+.guestbook__title:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 4px;
+}
+</style>
