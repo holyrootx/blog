@@ -1,5 +1,5 @@
 <script setup>
-import { computed, effectScope, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, effectScope, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 
 import { getMyComments } from '../api/memberAuthApi';
@@ -52,6 +52,8 @@ let disposed = false;
 const withdrawing = ref(false);
 const withdrawConfirming = ref(false);
 const withdrawError = ref('');
+const withdrawOpenButton = ref(null);
+const withdrawCancelButton = ref(null);
 
 let actionIdentity = readActionIdentity();
 let nicknameRequest = null;
@@ -310,6 +312,44 @@ async function saveNickname() {
 		}
 	}
 }
+
+function isFocusLost() {
+	const active = document.activeElement;
+	return active === null || active === document.body;
+}
+
+// '탈퇴하기'로 확인 줄을 열거나 '취소'로 닫으면 누른 단추가 사라져 초점이 문서로 떨어진다.
+// 누른 단추에 초점이 있었고 바뀐 뒤에도 초점을 잃은 채일 때만 새로 나타난 단추로 옮긴다.
+// 탈퇴는 되돌릴 수 없으므로 열 때는 '탈퇴'가 아닌 '취소'로 보내, Enter 를 한 번 더 눌러도 탈퇴되지 않게 한다
+async function askWithdraw(event) {
+	const hadFocus = document.activeElement === event.currentTarget;
+	withdrawConfirming.value = true;
+	await nextTick();
+	if (hadFocus && withdrawConfirming.value && isFocusLost()) {
+		withdrawCancelButton.value?.focus();
+	}
+}
+
+async function cancelWithdraw(event) {
+	const hadFocus = document.activeElement === event.currentTarget;
+	withdrawConfirming.value = false;
+	await nextTick();
+	if (hadFocus && !withdrawConfirming.value && isFocusLost()) {
+		withdrawOpenButton.value?.focus();
+	}
+}
+
+// 보내는 중이던 확인 줄이 닫히면(실패) 누르던 '탈퇴'가 사라져 초점이 문서로 떨어진다.
+// 그때만 다시 나타난 '탈퇴하기'로 돌려준다. 사용자가 그사이 옮긴 초점과 '취소'로 닫은 경우는 건드리지 않는다.
+// 단추가 그려지지 않은 곳(화면 밖에서 이 스크립트만 돌리는 단위 시험)에서는 아무것도 하지 않는다
+watch([withdrawConfirming, withdrawing], ([confirming], [wasConfirming, wasWithdrawing]) => {
+	if (confirming || !wasConfirming || !wasWithdrawing || !withdrawOpenButton.value) {
+		return;
+	}
+	if (isFocusLost()) {
+		withdrawOpenButton.value.focus();
+	}
+}, { flush: 'post' });
 
 async function confirmWithdraw() {
 	synchronizeActions();
@@ -570,24 +610,35 @@ async function confirmWithdraw() {
 			<p v-if="withdrawError" class="member-settings__error" role="alert">{{ withdrawError }}</p>
 
 			<div v-if="!withdrawConfirming" class="member-settings__actions">
-				<button class="ui-button" type="button" @click="withdrawConfirming = true">탈퇴하기</button>
+				<button ref="withdrawOpenButton" class="ui-button" type="button" @click="askWithdraw">탈퇴하기</button>
 			</div>
 
 			<div v-else class="member-settings__actions">
 				<span class="member-settings__confirm">정말 탈퇴할까요?</span>
 				<button
+					ref="withdrawCancelButton"
 					class="ui-button"
 					type="button"
 					:disabled="withdrawing"
-					@click="withdrawConfirming = false"
+					@click="cancelWithdraw"
 				>취소</button>
+				<!-- 보내는 동안에도 누른 단추가 초점을 지키도록 disabled 대신 aria-disabled 를 쓴다.
+						 다시 누른 것은 confirmWithdraw 의 withdrawing 가드가 막는다 -->
 				<button
 					class="ui-button member-settings__danger-button"
 					type="button"
-					:disabled="withdrawing"
+					:aria-disabled="withdrawing"
 					@click="confirmWithdraw"
 				>{{ withdrawing ? '처리 중…' : '탈퇴' }}</button>
 			</div>
 		</section>
 	</main>
 </template>
+
+<style scoped>
+/* 보내는 중 모습은 .ui-button:disabled(_button.scss)와 같게 둔다. 마우스를 올린 테두리는 .ui-button:hover 가 그대로 준다 */
+.member-settings__danger-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+</style>

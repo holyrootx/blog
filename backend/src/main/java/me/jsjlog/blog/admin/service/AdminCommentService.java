@@ -199,12 +199,15 @@ public class AdminCommentService {
 		if (comment.isContentPurged()) {
 			return null;
 		}
-		LocalDateTime since = comment.getDeletedAt();
+		LocalDateTime deletedAt = comment.getDeletedAt();
 		LocalDateTime postPurgedAt = comment.getPost().getContentPurgedAt();
-		if (postPurgedAt != null && (since == null || postPurgedAt.isBefore(since))) {
-			since = postPurgedAt;
+		LocalDateTime deadline = deletedAt == null ? null : deletedAt.plus(CommentRetention.RETENTION);
+		if (postPurgedAt == null) {
+			return deadline;
 		}
-		return since == null ? null : since.plus(CommentRetention.RETENTION);
+		// 서로 다른 날이 같은 말일로 줄어들면 삭제 순서와 기한 순서가 다를 수 있다.
+		LocalDateTime postDeadline = postPurgedAt.plus(CommentRetention.RETENTION);
+		return deadline == null || postDeadline.isBefore(deadline) ? postDeadline : deadline;
 	}
 
 	/**
@@ -213,9 +216,8 @@ public class AdminCommentService {
 	 * 본문을 바꾸는 건 수정뿐이라, 신고 뒤 첫 수정의 "수정 전" 이 그때 본문이고 신고 뒤 수정이
 	 * 없으면 지금 본문이 그때 본문이다. 다만 이건 신고 뒤 기록이 빠짐없이 있을 때만 맞다.
 	 *
-	 * 빠짐없는지는 이렇게 본다. 기록은 오래된 것부터 지워지므로, 신고 시각 이전의 기록이
-	 * 하나라도 남아 있으면 그 뒤 기록은 다 있다. 이 댓글 기록이 없더라도 신고가 보관 기간 안이고
-	 * 그때 이미 기록이 쌓이고 있었다면, 신고 뒤 수정은 모두 남아 있다.
+	 * 월말에는 신고 이전 기록이 남아도 이후 수정 기록이 먼저 파기될 수 있다.
+	 * 신고 이후 기록이 보관 기간 안에 있고, 신고 당시 기록을 수집하고 있었는지 확인한다.
 	 *
 	 * 근거가 없으면 지금 본문으로 대신하지 않는다. 이력이 파기된 뒤 고친 본문이 신고 당시
 	 * 본문처럼 보이던 문제가 여기서 생겼다.
@@ -234,10 +236,10 @@ public class AdminCommentService {
 			return ReportedContent.unknown(ReportedContent.Status.NOT_RECORDED);
 		}
 
-		LocalDateTime cutoff = now.minus(CommentRetention.RETENTION);
-		boolean complete = changes.stream()
+		boolean expired = CommentRetention.historyMayHaveExpiredSince(reportedAt, now);
+		boolean complete = !expired && (changes.stream()
 				.anyMatch(change -> change.occurredAt() != null && !change.occurredAt().isAfter(reportedAt))
-				|| (!reportedAt.isBefore(cutoff) && historyService.wasRecordingAt(reportedAt));
+				|| historyService.wasRecordingAt(reportedAt));
 
 		if (complete) {
 			return changes.stream()
@@ -253,7 +255,7 @@ public class AdminCommentService {
 			return ReportedContent.confirmed(comment.getContent(), false);
 		}
 
-		return ReportedContent.unknown(reportedAt.isBefore(cutoff)
+		return ReportedContent.unknown(expired
 				? ReportedContent.Status.EXPIRED
 				: ReportedContent.Status.NOT_RECORDED);
 	}

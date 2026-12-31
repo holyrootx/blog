@@ -113,6 +113,80 @@ test('rate limited writes keep the draft and show the server reason', async () =
 	assert.equal(await page.locator('.comment-form__input').inputValue(), '또 왔어요');
 });
 
+// 등록 단추를 disabled로 막으면 Chrome이 초점을 BODY로 옮긴다. 실패한 뒤 키보드 사용자가 폼을 다시 찾아 들어와야 했다.
+test('Enter: a failed entry keeps focus on its submit button so one Enter retries it', async (t) => {
+	const bodies = [];
+	const arrivals = [];
+	const answers = [];
+	const slot = (list, index) => (list[index] ??= Promise.withResolvers());
+	await page.route('**/api/v1/blog/guestbook', async route => {
+		if (route.request().method() !== 'POST') {
+			return route.fallback();
+		}
+		const index = bodies.push(route.request().postDataJSON()) - 1;
+		slot(arrivals, index).resolve();
+		const status = await slot(answers, index).promise;
+		return status === 200 ? ok(route) : fail(route, status, 'TEST_UNAVAILABLE', '방명록을 잠시 남기지 못했습니다.');
+	});
+	// 요청이 끝내 오지 않아도 시험이 멈추지 않고 이유를 남긴다
+	const arrived = index => Promise.race([slot(arrivals, index).promise, new Promise((resolve, reject) => {
+		setTimeout(() => reject(new Error(`방명록 등록 요청 ${index + 1}번째가 오지 않았습니다`)), 8000).unref();
+	})]);
+	const answerAt = index => slot(answers, index);
+	await visit('guestbook');
+	await entryItem(3).waitFor();
+	const text = '다시 들른 인사';
+	const field = page.locator('.comment-form__input');
+	await field.fill(text);
+	const submit = '.comment-form button[type="submit"]';
+	const focusOn = () => page.evaluate(selector => {
+		const active = document.activeElement;
+		return active?.matches(selector) ? 'submit' : active?.tagName ?? null;
+	}, submit);
+	await page.locator(submit).focus();
+	await page.keyboard.press('Enter');
+	await arrived(0);
+	await page.locator(submit).filter({ hasText: '등록 중' }).waitFor();
+	const pending = await focusOn();
+	assert.deepEqual(await page.locator(submit).evaluate(el => [getComputedStyle(el).opacity, getComputedStyle(el).cursor]), ['0.55', 'wait']);
+	// 보내는 동안 같은 단추를 다시 눌러도 요청은 늘지 않는다
+	const pressAgainWhileSending = async inputs => {
+		const sent = bodies.length;
+		for (const input of inputs) {
+			if (input === 'click') {
+				await page.locator(submit).click({ force: true });
+			} else {
+				await page.keyboard.press('Enter');
+			}
+		}
+		await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+		assert.equal(bodies.length, sent, `보내는 중 다시 누른 ${inputs.join('·')}`);
+	};
+	await pressAgainWhileSending(['Enter']);
+	answerAt(0).resolve(503);
+	await page.locator('.comment-form [role="alert"]').getByText('방명록을 잠시 남기지 못했습니다.', { exact: true }).waitFor();
+	assert.deepEqual({ pending, failed: await focusOn() }, { pending: 'submit', failed: 'submit' });
+	assert.equal(await field.inputValue(), text);
+	assert.equal(await page.locator(submit).evaluate(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true'), true);
+
+	await page.keyboard.press('Tab');
+	assert.deepEqual(await page.evaluate(() => ({
+		entry: document.activeElement?.closest('.guestbook-entry')?.id ?? null,
+		footer: Boolean(document.activeElement?.closest('footer')),
+	})), { entry: 'guestbook-3', footer: false });
+	await page.keyboard.press('Shift+Tab');
+	assert.equal(await focusOn(), 'submit');
+	listHandler = route => ok(route, pageOf([entry(4, { nickname: '테스터', mine: true, content: text }), ...entries]));
+	await page.keyboard.press('Enter');
+	await arrived(1);
+	await pressAgainWhileSending(['click', 'Enter']);
+	answerAt(1).resolve(200);
+	await entryItem(4).waitFor();
+	assert.equal(await field.inputValue(), '');
+	assert.deepEqual(bodies, [{ content: text, secret: false }, { content: text, secret: false }]);
+	t.diagnostic(`focus after success: ${await focusOn()}`);
+});
+
 test('the writer edits and deletes only their own entry', async () => {
 	await visit('guestbook');
 	await entryItem(3).waitFor();

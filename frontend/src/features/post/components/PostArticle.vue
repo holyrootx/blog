@@ -330,11 +330,13 @@ onBeforeUnmount(() => {
 		</div>
 
 		<div class="post-reactions">
+			<!-- 보내는 동안에도 누른 단추가 초점을 지키도록 disabled 대신 aria-disabled 를 쓴다.
+					 다시 누른 것은 toggleLike 의 reactionPending 가드가 막는다 -->
 			<button
 				class="ui-button ui-button--pill ui-button--like"
 				:class="{ 'ui-button--on': post.likedByMe }"
 				type="button"
-				:disabled="reactionPending"
+				:aria-disabled="reactionPending"
 				:aria-pressed="post.likedByMe"
 				@click="toggleLike"
 			>
@@ -365,10 +367,14 @@ onBeforeUnmount(() => {
 
 		<div v-if="adjacentState !== 'idle'" :aria-busy="adjacentState === 'retrying'">
 			<p role="alert">이전·다음 글을 불러오지 못했습니다.</p>
+			<!--
+				받는 동안에도 누른 단추의 초점을 지키려고 disabled 대신 aria-disabled 를 쓴다.
+				그사이 누른 것은 부모의 retryAdjacentPosts 가 막는다
+			-->
 			<button
 				type="button"
-				class="ui-button"
-				:disabled="adjacentState === 'retrying'"
+				class="ui-button post-nav__retry"
+				:aria-disabled="adjacentState === 'retrying'"
 				@click="emit('retry-adjacent')"
 			>이전·다음 글 다시 시도</button>
 		</div>
@@ -401,3 +407,17 @@ onBeforeUnmount(() => {
 		</nav>
 	</article>
 </template>
+
+<style scoped>
+/* 보내는 중 모습은 .ui-button:disabled(_button.scss)와 같게 둔다. 마우스를 올린 테두리는 .ui-button:hover 가 그대로 준다 */
+.ui-button--like[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+/* 이전·다음 글 다시 시도도 받는 동안 .ui-button:disabled 와 같은 모습으로 둔다 */
+.post-nav__retry[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+</style>

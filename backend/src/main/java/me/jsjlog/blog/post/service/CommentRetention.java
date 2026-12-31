@@ -27,7 +27,8 @@ import org.springframework.transaction.annotation.Transactional;
  * 생겨서, 기록 시각만 보고 지우면 원문 사본이 그만큼 더 남는다.
  *
  * 6개월은 개인정보 처리방침에 적은 서비스 기준이다. 법이 정한 기간이 아니다.
- * 기준 시각보다 앞선 것만 지운다. 정확히 6개월 된 것은 다음 날 정리 때 지운다.
+ * 월말에는 12월 31일에 6개월을 더하면 6월 30일이 되고, 다시 빼면 12월 30일이 된다.
+ * 관리자 표시와 같이 각 원본 시각에 보관 기간을 더하고 그 기한을 넘긴 것만 파기한다.
  */
 @Slf4j
 @Component
@@ -39,6 +40,15 @@ public class CommentRetention {
 	private final CommentRepository commentRepository;
 	private final ContentHistoryRepository historyRepository;
 
+	/**
+	 * 12월 30일 저녁의 신고 뒤 31일 새벽에 고쳤다면, 두 기한이 모두 6월 30일이 되어
+	 * 수정 기록이 먼저 사라질 수 있다. 당일과 다음 날의 가장 이른 기한을 모두 확인한다.
+	 */
+	public static boolean historyMayHaveExpiredSince(LocalDateTime reportedAt, LocalDateTime now) {
+		LocalDateTime nextMidnight = reportedAt.toLocalDate().plusDays(1).atStartOfDay();
+		return reportedAt.plus(RETENTION).isBefore(now) || nextMidnight.plus(RETENTION).isBefore(now);
+	}
+
 	// 손님이 적은 새벽에 돈다
 	@Transactional
 	@Scheduled(cron = "${blog.retention.purge-cron:0 30 4 * * *}", zone = "Asia/Seoul")
@@ -48,17 +58,17 @@ public class CommentRetention {
 
 	@Transactional
 	public Result purgeExpired(LocalDateTime now) {
-		LocalDateTime cutoff = now.minus(RETENTION);
+		long months = RETENTION.toTotalMonths();
 		List<Long> purgedIds = List.of();
-		List<Long> candidates = commentRepository.findExpiredDeletedIds(cutoff);
+		List<Long> candidates = commentRepository.findExpiredDeletedIds(months, now);
 
 		if (!candidates.isEmpty()) {
-			commentRepository.purgeContent(candidates, cutoff, now);
+			commentRepository.purgeContent(candidates, months, now);
 			purgedIds = commentRepository.findPurgedIn(candidates);
 		}
 
 		int histories = purgedIds.isEmpty() ? 0 : historyRepository.deleteByTargets(Target.COMMENT, purgedIds);
-		histories += historyRepository.deleteCreatedBefore(cutoff);
+		histories += historyRepository.deleteExpired(months, now);
 
 		if (!purgedIds.isEmpty() || histories > 0) {
 			log.info("[보관 정리] 지운 댓글 원문 {}건, 변경 기록 {}건 파기", purgedIds.size(), histories);
