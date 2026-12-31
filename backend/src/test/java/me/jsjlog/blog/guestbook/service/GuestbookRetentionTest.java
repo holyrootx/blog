@@ -27,7 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 쓴 사람이 지운 방명록 원문은 지운 날부터 6개월 뒤 파기한다. 신고 당시 사본도 같이 지운다.
  *
- * <p>기준 시각을 넘겨 확인한다. 날짜 계산이 달 끝에서 흔들리지 않게 15일로 잡는다.</p>
+ * <p>정리 시각을 직접 넘겨 일반 날짜와 월말을 각각 검증한다.</p>
  */
 @SpringBootTest
 @Transactional
@@ -66,6 +66,27 @@ class GuestbookRetentionTest {
 		entry.delete(DELETED_AT);
 		em.flush();
 		return entry;
+	}
+
+	@Test
+	void leapYearDeadlineKeepsTheEntryUntilTheSameTimeOnFebruary29() {
+		LocalDateTime deletedAt = LocalDateTime.of(2027, 8, 31, 10, 15);
+		LocalDateTime deadline = LocalDateTime.of(2028, 2, 29, 10, 15);
+		GuestbookEntry entry = entries.save(new GuestbookEntry(writer, "월말에 지운 글", false));
+		entry.reply(admin, "답글", deletedAt.minusDays(1));
+		reports.save(new GuestbookReport(entry, reporter, CommentReportReason.SPAM, null));
+		entry.delete(deletedAt);
+		em.flush();
+
+		assertThat(retention.purgeExpired(deadline.minusSeconds(1))).isZero();
+		assertThat(retention.purgeExpired(deadline)).isZero();
+		assertThat(retention.purgeExpired(deadline.plusSeconds(1))).isEqualTo(1);
+		em.clear();
+		GuestbookEntry purged = entries.findById(entry.getId()).orElseThrow();
+		assertThat(purged.getContent()).isEmpty();
+		assertThat(purged.getReplyContent()).isNull();
+		assertThat(reports.findByEntryIdOrderByIdAsc(entry.getId()))
+				.singleElement().satisfies(report -> assertThat(report.getReportedContent()).isNull());
 	}
 
 	@Test

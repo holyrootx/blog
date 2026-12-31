@@ -27,8 +27,11 @@ before(async () => {
 	await build(config);
 	server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } });
 	origin = new URL(server.resolvedUrls.local[0]).origin;
-	browser = await chromium.launch({ headless: true,
-		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+	// 새 탭이 about:blank에 멈추던 환경에서도 실제 브라우저와 같은 탭 전환을 검사한다.
+	browser = await chromium.launch({
+		headless: true,
+		...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chromium' }),
+	});
 });
 after(async () => {
 	await browser?.close();
@@ -112,6 +115,22 @@ test('Tab and Enter open the post title link with the applied list filters', asy
 	assert.deepEqual(requests.filter(request => request.path === '/api/v1/admin/blog/posts').at(-1).query, expectedListQuery);
 });
 
+async function openEditorTab(page, link) {
+	const context = page.context();
+	assert.equal(context.pages().length, 1);
+	await link.click({ modifiers: ['ControlOrMeta'] });
+
+	// 클릭이 완료되기 전에 열린 탭도 놓치지 않고, 클릭 준비 시간을 새 탭의 제한 시간에 섞지 않는다.
+	const editorTab = context.pages().find(tab => tab !== page)
+		?? await context.waitForEvent('page', { timeout: 5000 });
+	assert.notEqual(editorTab, page);
+	await editorTab.waitForURL(url => url.pathname === '/admin/posts/101', { waitUntil: 'commit', timeout: 5000 });
+	await editorTab.bringToFront();
+	await expectEditor(editorTab);
+	assert.equal(context.pages().length, 2);
+	return editorTab;
+}
+
 test('the post title supports a modified click, and row and view actions stay separate', async t => {
 	const { page, requests } = await setup(t);
 	await page.goto(origin + postListPath);
@@ -123,21 +142,19 @@ test('the post title supports a modified click, and row and view actions stay se
 	await dialog.waitFor();
 	assert.equal(page.url(), origin + postListPath);
 	await page.keyboard.press('Escape');
-	await dialog.waitFor({ state: 'hidden' });
+	await dialog.waitFor({ state: 'detached' });
+	await views.and(page.locator(':focus')).waitFor();
 	const link = editLink(page);
 	await link.waitFor({ timeout: 2000 });
+	await link.click({ trial: true });
 	const editorPath = '/api/v1/admin/blog/posts/101';
-	const [editorTab, detail] = await Promise.all([
-		page.context().waitForEvent('page', { timeout: 5000 }).then(async popup => {
-			await popup.bringToFront();
-			await expectEditor(popup);
-			return popup;
-		}),
+	// 빠른 응답은 클릭이 끝나기 전에 도착할 수 있어 먼저 구독한다.
+	const [detail, editorTab] = await Promise.all([
 		page.context().waitForEvent('response', {
 			predicate: response => new URL(response.url()).pathname === editorPath,
 			timeout: 30000,
 		}),
-		link.click({ modifiers: ['ControlOrMeta'] }),
+		openEditorTab(page, link),
 	]);
 	assert.equal(detail.frame().page(), editorTab);
 	assert.equal(detail.status(), 200);

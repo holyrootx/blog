@@ -45,6 +45,8 @@ const field = ref(null);
 const keyword = ref('');
 const suggestions = ref([]);
 const loading = ref(false);
+// 추천이 실패한 것과 맞는 글이 정말 없는 것은 다르다. 둘 다 빈 목록이라 따로 기억한다
+const hasSuggestionError = ref(false);
 const activeIndex = ref(-1);
 
 let timer = null;
@@ -80,6 +82,7 @@ function closeBox() {
 	suggestions.value = [];
 	activeIndex.value = -1;
 	loading.value = false;
+	hasSuggestionError.value = false;
 
 	// 입력칸 값은 Vue 가 들고 있지 않으므로 직접 비운다
 	if (field.value) {
@@ -109,6 +112,7 @@ function onInput(event) {
 	suggestions.value = [];
 	activeIndex.value = -1;
 	loading.value = false;
+	hasSuggestionError.value = false;
 	if (!canSearch.value || endsWithIncompleteHangul(typed)) {
 		return;
 	}
@@ -137,9 +141,11 @@ async function load(typed) {
 			return;
 		}
 
-		// 자동완성이 실패해도 검색 자체는 할 수 있어야 한다. 목록만 비운다
+		// 자동완성이 실패해도 검색 자체는 할 수 있어야 한다. 목록은 비우되,
+		// '맞는 글이 없다'로 보이면 사실과 다르므로 실패를 따로 알린다
 		console.error(error);
 		suggestions.value = [];
+		hasSuggestionError.value = true;
 	} finally {
 		if (controller === inflight) {
 			inflight = null;
@@ -270,6 +276,9 @@ onBeforeUnmount(cancelPending);
 				<span class="ui-skeleton"></span>
 			</li>
 		</ul>
+		<p v-else-if="hasSuggestionError" class="search-panel__hint" role="status">
+			추천 글을 불러오지 못했습니다. 전체 결과 보기로 찾을 수 있습니다.
+		</p>
 		<p v-else class="search-panel__hint">맞는 글이 없습니다.</p>
 
 		<template v-if="canSearch" #footer>

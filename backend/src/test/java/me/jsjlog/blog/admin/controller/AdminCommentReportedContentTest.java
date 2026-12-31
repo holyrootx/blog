@@ -34,6 +34,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.startsWith;
 
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
@@ -239,6 +240,22 @@ class AdminCommentReportedContentTest {
 				.andExpect(jsonPath("$.data.contentRetainedUntil").value(
 						startsWith(deletedAt.plus(CommentRetention.RETENTION).toString().substring(0, 19))))
 				.andExpect(jsonPath("$.data.reports[0].reportedContentStatus").value("CONFIRMED"));
+	}
+
+	@Test
+	void earlierDeadlineWinsWhenTwoDatesFallOnTheSameLastDay() throws Exception {
+		Comment comment = comments.save(new Comment(post, null, writer, "월말 댓글"));
+		comment.delete(LocalDateTime.of(2026, 12, 30, 18, 0));
+		post.delete(LocalDateTime.of(2026, 11, 1, 9, 0));
+		post.purgeContent(LocalDateTime.of(2026, 12, 31, 9, 0));
+		em.flush();
+		em.clear();
+
+		detail(comment.getId()).andExpect(jsonPath("$.data.contentRetainedUntil")
+				.value(startsWith("2027-06-30T09:00")));
+		LocalDateTime deadline = LocalDateTime.of(2027, 6, 30, 9, 0);
+		assertThat(retention.purgeExpired(deadline).purgedComments()).isZero();
+		assertThat(retention.purgeExpired(deadline.plusSeconds(1)).purgedComments()).isEqualTo(1);
 	}
 
 	@Test

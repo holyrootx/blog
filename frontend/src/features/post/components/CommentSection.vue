@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, toRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, toRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import CommentComposer from './CommentComposer.vue';
 import CommentActions from './CommentActions.vue';
@@ -55,6 +55,14 @@ async function changeComment(action, ...args) {
 	}
 }
 
+// 답글 등록 단추는 보내는 동안에도 초점을 지키려고 aria-disabled 만 단다. 그사이 다시 누르면
+// 새로고침 취소까지 다시 보내게 되므로 여기서 막는다
+function submitReplyForm(commentId) {
+	if (!replySubmitting.value) {
+		changeComment(submitReply, commentId);
+	}
+}
+
 const route = useRoute();
 const router = useRouter();
 const { member, isSignedIn } = useMemberAuth();
@@ -83,6 +91,7 @@ const composer = ref(null);
 const replyInput = ref(null);
 const signinBox = ref(null);
 const targetStatus = ref(null);
+const editForm = ref(null);
 const showBottomAd = false;
 const commentPlaceholder = computed(() => props.comments.placeholder ?? '');
 const commentMaxLength = computed(() => props.comments.maxLength ?? 1000);
@@ -136,6 +145,96 @@ const {
 	cancelDelete,
 	confirmDelete,
 } = useCommentManagement({ postId: toRef(props, 'postId'), items, total, member });
+
+// '수정'을 누르면 그 단추가 수정 폼으로 바뀌며 사라져 초점이 문서로 떨어진다.
+// 답글 폼을 열 때처럼 열린 폼의 입력란으로 옮긴다. 그사이 다른 대상을 열었거나 닫았으면 손대지 않는다
+function openEdit(target) {
+	startEdit(target);
+	if (editingId.value !== target.id) {
+		return;
+	}
+	nextTick(() => {
+		if (editingId.value === target.id) {
+			currentEditForm()?.focus();
+		}
+	});
+}
+
+function currentEditForm() {
+	// v-for 안의 ref는 배열이지만 열린 수정 폼은 하나다
+	return Array.isArray(editForm.value) ? editForm.value[0] : editForm.value;
+}
+
+// '다시 시도'는 누르면 오류 줄과 함께 사라지고 '댓글 새로고침'은 받는 동안 disabled 가 되어 초점이 문서로 떨어진다.
+// 관리자 댓글 목록과 같은 규칙으로, 누른 단추가 초점을 잃었을 때만 받는 동안 댓글 영역이 초점을 맡고
+// 다시 실패하면 새 '다시 시도'로, 성공하면 공개 홈 영역처럼 제목으로 넘긴다. 그사이 사용자가 옮긴 초점에는 손대지 않는다.
+// 단위 시험은 이 스크립트를 nextTick·document 없이 돌리므로 둘은 함수 안에서만 쓴다
+const commentsSection = ref(null);
+const commentsTitle = ref(null);
+const reloadRetryButton = ref(null);
+const isSectionHoldingFocus = ref(false);
+// 초점을 가진 채 눌린 단추. 받는 동안만 기억한다
+let pressedReloadButton = null;
+
+// 템플릿의 분기와 같은 순서로 판단한다
+const listState = computed(() => {
+	if (props.initialLoading || props.refreshing) {
+		return 'loading';
+	}
+	return props.loadError ? 'error' : 'ready';
+});
+
+function isFocusLeaving() {
+	const active = document.activeElement;
+	// disabled 가 된 '댓글 새로고침'의 초점은 브라우저가 다음 렌더링에서야 거두므로 이미 잃은 것으로 본다
+	return active === null || active === document.body || active === pressedReloadButton;
+}
+
+async function reloadComments(event) {
+	pressedReloadButton = document.activeElement === event.currentTarget ? event.currentTarget : null;
+	emit('reload');
+	await nextTick();
+	// 다시 받기로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (listState.value !== 'loading') {
+		pressedReloadButton = null;
+	}
+}
+
+function releaseSectionFocus() {
+	isSectionHoldingFocus.value = false;
+}
+
+watch(listState, async (next) => {
+	if (pressedReloadButton === null) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLeaving()) {
+			pressedReloadButton = null;
+			return;
+		}
+		isSectionHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLeaving()) {
+			commentsSection.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 영역이 사라졌으면 임시 초점 자리를 남기지 않는다
+		if (!commentsSection.value || document.activeElement !== commentsSection.value) {
+			isSectionHoldingFocus.value = false;
+			pressedReloadButton = null;
+		}
+		return;
+	}
+	pressedReloadButton = null;
+	if (!commentsSection.value || document.activeElement !== commentsSection.value) {
+		return;
+	}
+	if (next === 'error') {
+		reloadRetryButton.value?.focus({ preventScroll: true });
+	} else {
+		commentsTitle.value?.focus({ preventScroll: true });
+	}
+}, { flush: 'post' });
 
 function avatarInitial(name) {
 	return Array.from(name ?? '')[0] ?? '';
@@ -267,18 +366,25 @@ defineExpose({ focusCommentInput });
 </script>
 
 <template>
-	<section class="comments" aria-labelledby="comments-title" :aria-busy="initialLoading || refreshing || loading">
+	<section
+		ref="commentsSection"
+		class="comments"
+		aria-labelledby="comments-title"
+		:aria-busy="initialLoading || refreshing || loading"
+		:tabindex="isSectionHoldingFocus ? -1 : undefined"
+		@blur="releaseSectionFocus"
+	>
 		<div class="comments__header">
-			<h2 id="comments-title" class="comments__title">댓글</h2>
+			<h2 id="comments-title" ref="commentsTitle" class="comments__title" tabindex="-1">댓글</h2>
 			<span v-if="initialLoading" class="ui-skeleton comments__count-skeleton" aria-hidden="true"></span>
 			<span v-else-if="!loadError || items.length" class="comments__count">{{ total }}</span>
 			<span class="comments__note">이 글에 남겨진 이야기</span>
-			<button type="button" class="ui-button comments__refresh" :disabled="initialLoading || refreshing || mutations > 0" @click="emit('reload')">댓글 새로고침</button>
+			<button type="button" class="ui-button comments__refresh" :disabled="initialLoading || refreshing || mutations > 0" @click="reloadComments">댓글 새로고침</button>
 		</div>
 
 		<div v-if="loadError" class="comments__feedback">
 			<p class="comment-reaction__error" role="alert">{{ loadError }}</p>
-			<button type="button" class="ui-button" :disabled="initialLoading || refreshing || mutations > 0" @click="emit('reload')">다시 시도</button>
+			<button ref="reloadRetryButton" type="button" class="ui-button" :disabled="initialLoading || refreshing || mutations > 0" @click="reloadComments">다시 시도</button>
 		</div>
 		<p v-if="refreshing" class="comments__note" role="status">댓글을 새로 불러오는 중…</p>
 
@@ -369,6 +475,7 @@ defineExpose({ focusCommentInput });
 						</div>
 						<CommentEditForm
 							v-if="editingId === comment.id"
+							ref="editForm"
 							v-model="editDraft"
 							:max-length="commentMaxLength"
 							:rows="3"
@@ -391,7 +498,7 @@ defineExpose({ focusCommentInput });
 							@react="changeComment(reactToComment, comment, $event)"
 							@reply="toggleReply(comment.id)"
 							@report="openReport(comment)"
-							@edit="startEdit(comment)"
+							@edit="openEdit(comment)"
 							@ask-delete="askDelete(comment)"
 							@confirm-delete="changeComment(confirmDelete, comment)"
 							@cancel-delete="cancelDelete"
@@ -424,6 +531,7 @@ defineExpose({ focusCommentInput });
 							</div>
 							<CommentEditForm
 								v-if="editingId === reply.id"
+								ref="editForm"
 								v-model="editDraft"
 								:max-length="commentMaxLength"
 								:rows="2"
@@ -445,7 +553,7 @@ defineExpose({ focusCommentInput });
 								:delete-pending="deletePending"
 								@react="changeComment(reactToComment, reply, $event)"
 								@report="openReport(reply)"
-								@edit="startEdit(reply)"
+								@edit="openEdit(reply)"
 								@ask-delete="askDelete(reply)"
 								@confirm-delete="changeComment(confirmDelete, reply, comment)"
 								@cancel-delete="cancelDelete"
@@ -454,11 +562,13 @@ defineExpose({ focusCommentInput });
 					</div>
 
 					<p v-if="replyErrors.get(comment.id)" class="comment-reaction__error" role="alert">{{ replyErrors.get(comment.id) }}</p>
+					<!-- 받는 동안에도 누른 단추의 초점을 지키려고 disabled 대신 aria-disabled 를 쓴다.
+							 그사이 다시 누른 것은 loadReplies 가 막는다 -->
 					<button
 						v-if="comment.replyHasNext"
 						class="comment__more"
 						type="button"
-						:disabled="replyLoadingIds.has(comment.id)"
+						:aria-disabled="replyLoadingIds.has(comment.id)"
 						@click="loadReplies(comment)"
 					>{{ replyLoadingIds.has(comment.id) ? '답글 불러오는 중…' : replyErrors.has(comment.id) ? '답글 다시 시도' : '답글 더 보기' }}</button>
 					<!-- 로그인하지 않았으면 답글 칸 대신 로그인으로 보낸다. 맨 위 댓글 칸과 같은 이유다.
@@ -485,7 +595,7 @@ defineExpose({ focusCommentInput });
 					<form
 						v-else-if="replyTargetId === comment.id"
 						class="reply-form"
-						@submit.prevent="changeComment(submitReply, comment.id)"
+						@submit.prevent="submitReplyForm(comment.id)"
 					>
 						<p class="reply-form__target">{{ comment.author }} 님에게 답글 쓰는 중</p>
 						<textarea
@@ -506,7 +616,7 @@ defineExpose({ focusCommentInput });
 								<button
 									class="ui-button ui-button--accent"
 									type="submit"
-									:disabled="replySubmitting"
+									:aria-disabled="replySubmitting"
 								>
 									{{ replySubmitting ? '등록 중' : '답글 등록' }}
 								</button>
@@ -549,3 +659,22 @@ defineExpose({ focusCommentInput });
 		/>
 	</section>
 </template>
+
+<style scoped>
+/* 답글 등록 단추는 초점을 지키려고 aria-disabled 를 쓰지만 보이는 모습은 disabled 와 같게 둔다 */
+.reply-form .ui-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+.reply-form .ui-button--accent[aria-disabled='true']:hover {
+	border-color: var(--accent-strong);
+	background: var(--accent-strong);
+}
+
+/* 목록을 다시 받은 뒤 초점을 이어받는 제목. 공개 홈 영역 제목과 같은 테두리로 자리를 보인다 */
+.comments__title:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 4px;
+}
+</style>

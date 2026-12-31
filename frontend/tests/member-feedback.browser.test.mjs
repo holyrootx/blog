@@ -468,3 +468,140 @@ test('submitting a comment during a held refresh cannot lose it when the stale l
 	await page.evaluate(() => new Promise(requestAnimationFrame));
 	assert.equal(await page.locator('#comment-99').textContent().then(text => text.includes('새로 저장한 댓글')), true);
 });
+
+// 등록 단추를 disabled로 막으면 Chrome이 초점을 BODY로 옮긴다. 실패한 뒤 키보드 사용자가 폼을 다시 찾아 들어와야 했다.
+const WRITE_FAILURE = '잠시 저장하지 못했습니다. 다시 시도해 주세요.';
+const focusOn = selector => page.evaluate(selector => {
+	const active = document.activeElement;
+	return active?.matches(selector) ? 'submit' : active?.tagName ?? null;
+}, selector);
+const focusedPlace = () => page.evaluate(() => ({
+	comment: document.activeElement?.closest('.comment')?.id ?? null,
+	footer: Boolean(document.activeElement?.closest('footer')),
+}));
+const pendingLook = selector => page.locator(selector).evaluate(el => [getComputedStyle(el).opacity, getComputedStyle(el).cursor]);
+const usable = selector => page.locator(selector).evaluate(el => !el.disabled && el.getAttribute('aria-disabled') !== 'true');
+const nextFrames = () => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+// 요청이 끝내 오지 않아도 시험이 멈추지 않고 이유를 남긴다
+const within = (promise, message) => Promise.race([promise,
+	new Promise((resolve, reject) => { setTimeout(() => reject(new Error(message)), 8000).unref(); })]);
+
+/** 등록 POST마다 시험이 정한 상태로 답한다. 요청이 오기 전에 정해 두어도 된다 */
+function plannedCommentWrites(read) {
+	const posts = [];
+	const arrivals = [];
+	const answers = [];
+	const slot = (list, index) => (list[index] ??= deferred());
+	commentsHandler = async (route, url) => {
+		if (route.request().method() !== 'POST') {
+			return read(route, url);
+		}
+		const index = posts.push({ path: url.pathname, body: route.request().postDataJSON() }) - 1;
+		slot(arrivals, index).resolve();
+		const status = await slot(answers, index).promise;
+		return status === 200
+			? ok(route, { id: 99 })
+			: route.fulfill({ status, json: { success: false, message: WRITE_FAILURE } });
+	};
+	return {
+		posts,
+		arrived: index => within(slot(arrivals, index).promise, `등록 요청 ${index + 1}번째가 오지 않았습니다`),
+		answer: (index, status) => slot(answers, index).resolve(status),
+	};
+}
+
+async function submitBy(start, submit) {
+	if (start === 'click') {
+		await page.locator(submit).click();
+		return;
+	}
+	await page.locator(submit).focus();
+	await page.keyboard.press('Enter');
+}
+
+/** 보내는 동안 같은 단추를 다시 눌러도 요청은 늘지 않는다 */
+async function pressAgainWhileSending(submit, writes, inputs) {
+	const sent = writes.posts.length;
+	for (const input of inputs) {
+		if (input === 'click') {
+			await page.locator(submit).click({ force: true });
+		} else {
+			await page.keyboard.press('Enter');
+		}
+	}
+	await nextFrames();
+	assert.equal(writes.posts.length, sent, `보내는 중 다시 누른 ${inputs.join('·')}`);
+}
+
+for (const [width, start] of [[1280, 'Enter'], [390, 'click']]) {
+	test(`${width}px ${start}: a failed reply keeps focus on its submit button so one Enter retries it`, async (t) => {
+		await page.setViewportSize({ width, height: 900 });
+		replyListFixture();
+		const writes = plannedCommentWrites(commentsHandler);
+		await visit('posts/1');
+		await openReply(2);
+		const text = '두 번째 댓글에 쓰던 답글';
+		await replyField(2).fill(text);
+		const submit = '#comment-2 .reply-form button[type="submit"]';
+		await submitBy(start, submit);
+		await writes.arrived(0);
+		await page.locator(submit).filter({ hasText: '등록 중' }).waitFor();
+		const pending = await focusOn(submit);
+		assert.deepEqual(await pendingLook(submit), ['0.55', 'wait']);
+		await pressAgainWhileSending(submit, writes, [start]);
+		writes.answer(0, 503);
+		await page.locator('#comment-2 .reply-form [role="alert"]').getByText(WRITE_FAILURE, { exact: true }).waitFor();
+		assert.deepEqual({ pending, failed: await focusOn(submit) }, { pending: 'submit', failed: 'submit' });
+		assert.equal(await replyField(2).inputValue(), text);
+		assert.equal(await replyField(2).isEditable(), true);
+		assert.equal(await usable(submit), true);
+
+		await page.keyboard.press('Tab');
+		assert.deepEqual(await focusedPlace(), { comment: 'comment-1', footer: false });
+		await page.keyboard.press('Shift+Tab');
+		assert.equal(await focusOn(submit), 'submit');
+		await page.keyboard.press('Enter');
+		await writes.arrived(1);
+		await pressAgainWhileSending(submit, writes, ['click', 'Enter']);
+		writes.answer(1, 200);
+		await page.locator('#comment-2 #comment-99').getByText(text, { exact: true }).waitFor();
+		assert.equal(await page.locator('#comment-99').count(), 1);
+		const posted = { path: '/api/v1/blog/posts/1/comments', body: { content: text, parentId: 2 } };
+		assert.deepEqual(writes.posts, [posted, posted]);
+		t.diagnostic(`focus after success: ${await focusOn(submit)}`);
+	});
+}
+
+test('click: a failed comment keeps focus on its submit button so one Enter retries it', async (t) => {
+	const writes = plannedCommentWrites(commentsHandler);
+	await visit('posts/1'); await page.locator('#comment-1').waitFor();
+	const text = '처음 남기는 댓글';
+	const field = page.locator('.comment-form textarea');
+	await field.fill(text);
+	const submit = '.comment-form button[type="submit"]';
+	await submitBy('click', submit);
+	await writes.arrived(0);
+	await page.locator(submit).filter({ hasText: '등록 중' }).waitFor();
+	const pending = await focusOn(submit);
+	assert.deepEqual(await pendingLook(submit), ['0.55', 'wait']);
+	await pressAgainWhileSending(submit, writes, ['click']);
+	writes.answer(0, 503);
+	await page.locator('.comment-form [role="alert"]').getByText(WRITE_FAILURE, { exact: true }).waitFor();
+	assert.deepEqual({ pending, failed: await focusOn(submit) }, { pending: 'submit', failed: 'submit' });
+	assert.equal(await field.inputValue(), text);
+	assert.equal(await usable(submit), true);
+
+	await page.keyboard.press('Tab');
+	assert.deepEqual(await focusedPlace(), { comment: 'comment-1', footer: false });
+	await page.keyboard.press('Shift+Tab');
+	assert.equal(await focusOn(submit), 'submit');
+	await page.keyboard.press('Enter');
+	await writes.arrived(1);
+	await pressAgainWhileSending(submit, writes, ['click', 'Enter']);
+	writes.answer(1, 200);
+	await page.locator('#comment-99').getByText(text, { exact: true }).waitFor();
+	assert.equal(await field.inputValue(), '');
+	const posted = { path: '/api/v1/blog/posts/1/comments', body: { content: text, parentId: null } };
+	assert.deepEqual(writes.posts, [posted, posted]);
+	t.diagnostic(`focus after success: ${await focusOn(submit)}`);
+});

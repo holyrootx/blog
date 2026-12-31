@@ -15,8 +15,8 @@ public interface ContentHistoryRepository extends JpaRepository<ContentHistory, 
 	List<ContentHistory> findByTargetTypeAndTargetIdOrderByIdDesc(Target targetType, Long targetId);
 
 	@Modifying
-	@Query("delete from ContentHistory h where h.createdAt < :cutoff")
-	int deleteCreatedBefore(@Param("cutoff") LocalDateTime cutoff);
+	@Query("delete from ContentHistory h where timestampadd(month, :months, h.createdAt) < :now")
+	int deleteExpired(@Param("months") long months, @Param("now") LocalDateTime now);
 
 	@Modifying
 	@Query("delete from ContentHistory h where h.targetType = :targetType and h.targetId in :targetIds")

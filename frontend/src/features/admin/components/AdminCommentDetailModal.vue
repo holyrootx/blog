@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 
 import { dismissAdminCommentReports, getAdminCommentDetail } from '../api/adminApi';
 import AdminTextInput from './AdminTextInput.vue';
@@ -98,6 +98,70 @@ async function load() {
 	}
 }
 
+// 템플릿의 본문 분기와 같은 순서로 판단한다
+const contentState = computed(() => {
+	if (loading.value) {
+		return 'loading';
+	}
+	if (loadError.value) {
+		return 'error';
+	}
+	return detail.value ? 'detail' : 'empty';
+});
+
+// '다시 시도'를 누르면 오류 상자가 뼈대로 바뀌면서 누른 버튼이 사라지고 초점이 창 밖 body 로 떨어진다.
+// 조회 기록 팝업의 표(AdminDataGrid)와 같은 규칙으로, 본문 자신의 전환으로 초점을 잃은 경우에만 기다리는 동안
+// 본문이 초점을 맡고 다시 실패하면 새 버튼으로 돌려준다. 그사이 옮긴 초점이나 닫힌 창에는 손대지 않는다.
+const contentRef = ref(null);
+const retryButtonRef = ref(null);
+const isContentHoldingFocus = ref(false);
+let isRetryFocusPending = false;
+
+function isFocusLost() {
+	return document.activeElement === null || document.activeElement === document.body;
+}
+
+async function retry(event) {
+	isRetryFocusPending = document.activeElement === event.currentTarget;
+	void load();
+	await nextTick();
+	// 재시도가 조회로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (contentState.value !== 'loading') {
+		isRetryFocusPending = false;
+	}
+}
+
+function releaseContentFocus() {
+	isContentHoldingFocus.value = false;
+}
+
+watch(contentState, async (next) => {
+	if (!isRetryFocusPending) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLost()) {
+			isRetryFocusPending = false;
+			return;
+		}
+		isContentHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLost()) {
+			contentRef.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 창이 닫혔으면 임시 초점 자리를 남기지 않는다
+		if (!contentRef.value || document.activeElement !== contentRef.value) {
+			isContentHoldingFocus.value = false;
+			isRetryFocusPending = false;
+		}
+		return;
+	}
+	isRetryFocusPending = false;
+	if (next === 'error' && contentRef.value && document.activeElement === contentRef.value) {
+		retryButtonRef.value?.focus({ preventScroll: true });
+	}
+}, { flush: 'post' });
+
 function close() {
 	if (dismissing.value) {
 		return;
@@ -143,7 +207,12 @@ function isUpdate(item) {
 		:description="reported ? '신고가 쌓여도 댓글이 저절로 숨겨지지는 않습니다. 읽어 보고 정하세요.' : ''"
 		@close="close"
 	>
-		<div :aria-busy="loading">
+		<div
+			ref="contentRef"
+			:aria-busy="loading"
+			:tabindex="isContentHoldingFocus ? -1 : undefined"
+			@blur="releaseContentFocus"
+		>
 			<div v-if="loading" class="admin-moderation__skeleton" aria-hidden="true">
 				<span class="ui-skeleton"></span>
 				<span class="ui-skeleton"></span>
@@ -153,7 +222,12 @@ function isUpdate(item) {
 
 			<div v-else-if="loadError" class="admin-comment-detail__error" role="alert">
 				<span>{{ loadError }}</span>
-				<button class="admin-button admin-button--small" type="button" @click="load">다시 시도</button>
+				<button
+					ref="retryButtonRef"
+					class="admin-button admin-button--small"
+					type="button"
+					@click="retry"
+				>다시 시도</button>
 			</div>
 
 			<template v-else-if="detail">

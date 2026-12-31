@@ -21,10 +21,18 @@ function avatarInitial(name) {
 	return Array.from(name ?? '')[0] ?? '';
 }
 defineExpose({ focus: (options) => commentInput.value?.focus(options) });
+
+// 보내는 동안 disabled 로 막으면 브라우저가 초점을 문서로 옮겨, 실패한 뒤 키보드 사용자가 폼을 다시 찾아야 한다.
+// 그래서 등록 단추는 aria-disabled 로 초점을 지키고, 그사이 다시 누른 것은 여기서 막는다
+function submit() {
+	if (!props.pending) {
+		emit('submit');
+	}
+}
 </script>
 
 <template>
-	<form class="comment-form" @submit.prevent="emit('submit')">
+	<form class="comment-form" @submit.prevent="submit">
 		<div class="comment-form__body">
 			<!-- 프사가 있으면 그림, 없거나 못 받아오면 첫 글자.
 					 카카오·네이버는 프사가 선택 동의라 주소가 안 오는 경우도 정상이다 -->
@@ -61,7 +69,7 @@ defineExpose({ focus: (options) => commentInput.value?.focus(options) });
 				<button
 					class="ui-button ui-button--accent"
 					type="submit"
-					:disabled="pending"
+					:aria-disabled="pending"
 				>
 					{{ pending ? '등록 중' : '등록' }}
 				</button>
@@ -86,5 +94,16 @@ defineExpose({ focus: (options) => commentInput.value?.focus(options) });
 	flex-shrink: 0;
 	margin-left: auto;
 	white-space: nowrap;
+}
+
+/* 초점을 지키려고 aria-disabled 를 쓰지만 보이는 모습은 disabled 와 같게 둔다 */
+.ui-button[aria-disabled='true'] {
+	cursor: wait;
+	opacity: 0.55;
+}
+
+.ui-button--accent[aria-disabled='true']:hover {
+	border-color: var(--accent-strong);
+	background: var(--accent-strong);
 }
 </style>

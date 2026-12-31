@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 
 import { getAdminComments } from '../api/adminApi';
@@ -52,6 +52,70 @@ const { loading, loadError, load: requestComments } = useAdminListRequest({
 		comments.value = [];
 	},
 });
+
+// 템플릿의 목록 분기와 같은 순서로 판단한다
+const feedState = computed(() => {
+	if (loading.value) {
+		return 'loading';
+	}
+	if (loadError.value) {
+		return 'error';
+	}
+	return comments.value.length === 0 ? 'empty' : 'rows';
+});
+
+// '다시 시도'를 누르면 오류 문구가 뼈대로 바뀌면서 누른 버튼이 사라지고 초점이 body 로 떨어진다.
+// 표(AdminDataGrid)와 같은 규칙으로, 목록 자신의 전환으로 초점을 잃은 경우에만 기다리는 동안 목록이 초점을 맡고
+// 다시 실패하면 새 버튼으로 돌려준다. 그사이 사용자가 옮긴 초점이나 떠난 화면에는 손대지 않는다.
+const feedRef = ref(null);
+const retryButtonRef = ref(null);
+const isFeedHoldingFocus = ref(false);
+let isRetryFocusPending = false;
+
+function isFocusLost() {
+	return document.activeElement === null || document.activeElement === document.body;
+}
+
+async function retry(event) {
+	isRetryFocusPending = document.activeElement === event.currentTarget;
+	void reload();
+	await nextTick();
+	// 재시도가 조회로 이어지지 않았다면 나중의 다른 조회에서 초점을 옮기지 않는다
+	if (feedState.value !== 'loading') {
+		isRetryFocusPending = false;
+	}
+}
+
+function releaseFeedFocus() {
+	isFeedHoldingFocus.value = false;
+}
+
+watch(feedState, async (next) => {
+	if (!isRetryFocusPending) {
+		return;
+	}
+	if (next === 'loading') {
+		if (!isFocusLost()) {
+			isRetryFocusPending = false;
+			return;
+		}
+		isFeedHoldingFocus.value = true;
+		await nextTick();
+		if (isFocusLost()) {
+			feedRef.value?.focus({ preventScroll: true });
+		}
+		// 그사이 사용자가 초점을 옮겼거나 목록이 사라졌으면 임시 초점 자리를 남기지 않는다
+		if (!feedRef.value || document.activeElement !== feedRef.value) {
+			isFeedHoldingFocus.value = false;
+			isRetryFocusPending = false;
+		}
+		return;
+	}
+	isRetryFocusPending = false;
+	if (next === 'error' && feedRef.value && document.activeElement === feedRef.value) {
+		retryButtonRef.value?.focus({ preventScroll: true });
+	}
+}, { flush: 'post' });
 
 const replyTarget = ref(null);
 const visibilityTarget = ref(null);
@@ -222,13 +286,20 @@ function formatCount(value) {
 			</template>
 		</AdminGridToolbar>
 
-		<div class="admin-comment-feed" aria-live="polite">
+		<div
+			ref="feedRef"
+			class="admin-comment-feed"
+			aria-live="polite"
+			:aria-busy="loading"
+			:tabindex="isFeedHoldingFocus ? -1 : undefined"
+			@blur="releaseFeedFocus"
+		>
 			<div v-if="loading" class="admin-comment-feed__skeleton" aria-hidden="true">
 				<AdminCommentRow v-for="index in 5" :key="index" />
 			</div>
 			<div v-else-if="loadError" class="admin-comment-feed__message admin-comment-feed__message--error">
 				<span>{{ loadError }}</span>
-				<button type="button" @click="reload">다시 시도</button>
+				<button ref="retryButtonRef" type="button" @click="retry">다시 시도</button>
 			</div>
 			<div v-else-if="comments.length === 0" class="admin-comment-feed__message">
 				조건에 맞는 댓글이 없습니다.
